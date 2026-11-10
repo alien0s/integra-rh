@@ -61,21 +61,38 @@ export function intervaloDoMes(ano: number, mes: number) {
 // Usuários e contexto de aprovação
 // =============================================================================
 
+// Aprovador final, chefia do setor de RH e Tesoureiro — vêm da configuração
+// do módulo (presenca_culto_config). Ordem de cada um:
+//   aprovador final: configurado > gestor_id do setor de RH > regra antiga por papel
+//   tesoureiro:      configurado > primeiro usuário ativo com papel TESOUREIRO
 async function carregarAprovadoresGlobais(sql: any) {
   const [g] = await sql`
     SELECT
-      (SELECT u.id
-         FROM users u
-         JOIN roles r ON r.id = u.role_id
-         JOIN setor s ON s.id = u.setor_id AND s.gestor_id = u.id
-        WHERE r.codigo = ${PAPEL.RH} ${apenasAtivos(sql, 'u')}
-        LIMIT 1) AS gerente_rh_id,
-      (SELECT u.id
-         FROM users u
-         JOIN roles r ON r.id = u.role_id
-        WHERE r.codigo = ${PAPEL.TESOUREIRO} ${apenasAtivos(sql, 'u')}
-        ORDER BY u.id
-        LIMIT 1) AS tesoureiro_id
+      c.setor_rh_id,
+      srh.gestor_id  AS rh_gestor_id,
+      srh.manager_id AS rh_coordenador_id,
+      COALESCE(
+        c.aprovador_final_id,
+        srh.gestor_id,
+        (SELECT u.id
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           JOIN setor s ON s.id = u.setor_id AND s.gestor_id = u.id
+          WHERE r.codigo = ${PAPEL.RH} ${apenasAtivos(sql, 'u')}
+          LIMIT 1)
+      ) AS gerente_rh_id,
+      COALESCE(
+        c.tesoureiro_id,
+        (SELECT u.id
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+          WHERE r.codigo = ${PAPEL.TESOUREIRO} ${apenasAtivos(sql, 'u')}
+          ORDER BY u.id
+          LIMIT 1)
+      ) AS tesoureiro_id
+    FROM (SELECT 1) AS um
+    LEFT JOIN presenca_culto_config c ON c.id
+    LEFT JOIN setor srh ON srh.id = c.setor_rh_id
   `
   return g
 }
@@ -90,6 +107,7 @@ async function consultarUsuarios(sql: any, userId?: string) {
            s.nome AS setor_nome,
            r.codigo AS papel,
            s.gestor_id,
+           s.manager_id AS coordenador_id,
            ss.superior_id,
            u.entity_id,
            e.nome AS entidade_nome,
@@ -110,6 +128,7 @@ async function consultarUsuarios(sql: any, userId?: string) {
 function montarContexto(u: any, g: any): ContextoAprovacao {
   return {
     pessoa: { id: u.id, papel: u.papel, setor_id: u.setor_id },
+    coordenadorSetorId: u.coordenador_id ?? null,
     gestorSetorId: u.gestor_id ?? null,
     superiorSetorId: u.superior_id ?? null,
     gerenteRhId: g.gerente_rh_id ?? null,
@@ -138,6 +157,69 @@ export async function listarEquipeDoLider(liderId: string) {
     const a = resolverAprovadores(montarContexto(u, g))
     return typeof a !== 'string' && a.lider_id === liderId
   })
+}
+
+/**
+ * O que o usuário pode fazer no módulo, além do básico:
+ *   gestao      → ADMIN, o aprovador final e a chefia (gestor/coordenador) do
+ *                 setor de RH configurado. Hoje: Norma, Thamires e os admins.
+ *   visao_geral → quem tem gestão, mais o Tesoureiro CONFIGURADO no módulo.
+ *                 Não é pelo papel: há Tesoureiros de outros níveis (ex.: o da
+ *                 União) que não devem ver as justificativas da ACeAm.
+ */
+export async function permissoesPresenca(userId: string, papel?: string | null) {
+  if (papel === PAPEL.ADMIN) return { gestao: true, visao_geral: true }
+  const g = await carregarAprovadoresGlobais(getDatabase())
+  const gestao = [g.gerente_rh_id, g.rh_gestor_id, g.rh_coordenador_id].includes(userId)
+  const visao_geral = gestao || g.tesoureiro_id === userId
+  return { gestao, visao_geral }
+}
+
+/** Configuração do módulo com os nomes e os valores efetivos (já com os padrões). */
+export async function obterConfig() {
+  const sql = getDatabase()
+  const g = await carregarAprovadoresGlobais(sql)
+  const [c] = await sql`
+    SELECT c.setor_rh_id, s.nome AS setor_rh_nome,
+           c.aprovador_final_id, c.tesoureiro_id, c.atualizado_em
+      FROM (SELECT 1) AS um
+      LEFT JOIN presenca_culto_config c ON c.id
+      LEFT JOIN setor s ON s.id = c.setor_rh_id
+  `
+  const ids = [g.gerente_rh_id, g.rh_coordenador_id, g.tesoureiro_id].filter(Boolean)
+  const nomes = ids.length
+    ? await sql`SELECT id, ${nomeDe(sql, 'u')} AS nome FROM users u WHERE u.id IN ${sql(ids)}`
+    : []
+  const nomeDoId = (id: string | null) => nomes.find((n: any) => n.id === id)?.nome ?? null
+
+  return {
+    setor_rh_id: c?.setor_rh_id ?? null,
+    setor_rh_nome: c?.setor_rh_nome ?? null,
+    aprovador_final_id: c?.aprovador_final_id ?? null,
+    aprovador_final_efetivo_id: g.gerente_rh_id ?? null,
+    aprovador_final_nome: nomeDoId(g.gerente_rh_id),
+    coordenador_rh_id: g.rh_coordenador_id ?? null,
+    coordenador_rh_nome: nomeDoId(g.rh_coordenador_id),
+    tesoureiro_id: c?.tesoureiro_id ?? null,
+    tesoureiro_efetivo_id: g.tesoureiro_id ?? null,
+    tesoureiro_nome: nomeDoId(g.tesoureiro_id),
+    atualizado_em: c?.atualizado_em ?? null,
+  }
+}
+
+/** Atualiza a configuração (só os campos enviados; null = volta pro padrão). */
+export async function atualizarConfig(
+  input: { setor_rh_id?: string | null; aprovador_final_id?: string | null; tesoureiro_id?: string | null },
+  usuarioId: string,
+) {
+  const sql = getDatabase()
+  const dados = filtrarCampos(input, ['setor_rh_id', 'aprovador_final_id', 'tesoureiro_id'])
+  await sql`
+    INSERT INTO presenca_culto_config ${sql({ id: true, ...dados, atualizado_por: usuarioId })}
+    ON CONFLICT (id) DO UPDATE
+       SET ${sql({ ...dados, atualizado_por: usuarioId, atualizado_em: new Date() })}
+  `
+  return obterConfig()
 }
 
 export async function listarUsuarios() {
@@ -561,13 +643,14 @@ export async function listarEntidadesComAssistente() {
   return sql`
     SELECT e.id AS entity_id,
            e.nome AS entidade_nome,
+           e.grupo AS entidade_grupo,
            ea.assistente_id,
            ${nomeDe(sql, 'a')} AS assistente_nome,
            ea.atualizado_em
       FROM entities e
       LEFT JOIN presenca_culto_entidade_assistente ea ON ea.entity_id = e.id
       LEFT JOIN users a ON a.id = ea.assistente_id
-     ORDER BY e.nome
+     ORDER BY e.grupo NULLS LAST, e.nome
   `
 }
 

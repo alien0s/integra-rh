@@ -109,11 +109,12 @@ export function faltaNegada(r: PresencaCulto) {
 
 export interface ContextoAprovacao {
   pessoa: { id: string; papel: string; setor_id: string | null }
-  gestorSetorId: string | null // setor.gestor_id da pessoa
-  superiorSetorId: string | null // presenca_culto_setor_superior da pessoa
-  gerenteRhId: string | null // papel RH + gestor_id do próprio setor
-  tesoureiroId: string | null // primeiro usuário ativo com papel TESOUREIRO
-  assistenteId: string | null // Tesoureiro Assistente da entidade da pessoa (presenca_culto_entidade_assistente)
+  coordenadorSetorId: string | null // setor.manager_id do setor principal da pessoa
+  gestorSetorId: string | null // setor.gestor_id do setor principal da pessoa
+  superiorSetorId: string | null // presenca_culto_setor_superior (exceção opcional)
+  gerenteRhId: string | null // aprovador final (presenca_culto_config)
+  tesoureiroId: string | null // aprova quando quem faltou é o aprovador final
+  assistenteId: string | null // Tesoureiro Assistente da entidade da pessoa
 }
 
 export interface Aprovadores {
@@ -130,7 +131,7 @@ export function resolverAprovadores(ctx: ContextoAprovacao): Aprovadores | strin
   if (!final) {
     return pessoa.id === ctx.gerenteRhId
       ? 'Nenhum Tesoureiro cadastrado para aprovar esta justificativa.'
-      : 'Gerente de RH não encontrado. Verifique o gestor do setor de RH.'
+      : 'Aprovador final não encontrado. Verifique a configuração do módulo (setor de RH).'
   }
   if (final === pessoa.id) {
     return 'O aprovador final não pode aprovar a própria justificativa.'
@@ -141,9 +142,11 @@ export function resolverAprovadores(ctx: ContextoAprovacao): Aprovadores | strin
     return { lider_id: null, final_aprovador_id: final }
   }
 
-  // Escada do líder: gestor do setor > superior do setor > Tesoureiro Assistente da entidade.
-  // Sem nenhum dos três, vira etapa única (direto pro final).
-  const candidatos = [ctx.gestorSetorId, ctx.superiorSetorId, ctx.assistenteId]
+  // Escada do líder, dentro do setor principal e depois pra fora dele:
+  //   coordenador (manager_id) > gerente (gestor_id) > superior do setor >
+  //   Tesoureiro Assistente da entidade. Pula a própria pessoa.
+  // Ex.: RH — Caroline → Thamires (coord.) → Norma; Thamires → Norma (etapa única).
+  const candidatos = [ctx.coordenadorSetorId, ctx.gestorSetorId, ctx.superiorSetorId, ctx.assistenteId]
   const lider = candidatos.find((id) => !!id && id !== pessoa.id) ?? null
 
   // Líder igual ao final (ex.: analista de RH) = etapa única

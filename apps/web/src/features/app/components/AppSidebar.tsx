@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react"
 import {
   Bug,
+  Church,
   Fingerprint,
   Megaphone,
   GraduationCap,
@@ -25,6 +26,7 @@ import { NavMain, type NavMainItem } from "@/features/app/components/NavMain"
 import { NavUser } from "@/features/app/components/NavUser"
 import { useAuth } from "@/features/auth/context"
 import { moduloLiberado, moduloLiberadoNoBeta } from "@/features/auth/lib/modulos"
+
 
 const sidebarData = {
   navMain: [
@@ -57,6 +59,12 @@ const sidebarData = {
       url: "/ponto",
       icon: Fingerprint,
       moduloCodigo: "ponto",
+    },
+    {
+      title: "Presença no culto",
+      url: "/presenca-culto",
+      icon: Church,
+      moduloCodigo: "presenca-culto",
     },
     {
       title: "Tabelas",

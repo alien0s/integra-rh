@@ -83,25 +83,24 @@ export const CATEGORIAS = [
 // -----------------------------------------------------------------------------
 export const PAPEL = {
   COLABORADOR: 'COLABORADOR',
-  PRESIDENTE: 'PRESIDENTE',
-  TESOUREIRO: 'TESOUREIRO',
-  ASSISTENTE: 'ASSISTENTE', // Tesoureiro Assistente
+  
   COORDENADOR: 'COORDENADOR',
   GESTOR: 'GESTOR', // Departamental / Gerente
-  ADMIN: 'ADMIN',
-  DP: 'DP',
   RH: 'RH',
-  COORDENADOR_DP: 'COORDENADOR DP',
+  ASSISTENTE: 'ASSISTENTE', // Tesoureiro Assistente
+  TESOUREIRO: 'TESOUREIRO',
+  PRESIDENTE: 'PRESIDENTE',
+  ADMIN: 'ADMIN',
+
 } as const
 
-// Passam pela etapa de líder antes do veredito final
+// Passam pela escada do líder antes do veredito final
 export const PAPEIS_COM_ETAPA_LIDER = [
   PAPEL.COLABORADOR,
-  PAPEL.ADMIN,
-  PAPEL.DP,
-  PAPEL.RH,
+
   PAPEL.COORDENADOR,
-  PAPEL.COORDENADOR_DP,
+  PAPEL.RH,
+  PAPEL.ADMIN,
 ]
 
 // Vão direto pro aprovador final
@@ -112,11 +111,11 @@ export const PAPEIS_DIRETO_FINAL = [
   PAPEL.ASSISTENTE,
 ]
 
-// Veem todas as justificativas e filas (sem poder agir nas que não são deles)
-export const PAPEIS_VISAO_GERAL = [PAPEL.RH, PAPEL.ADMIN, PAPEL.TESOUREIRO]
-
-// Gerenciam calendário, períodos, superiores de setor e ajustes manuais
-export const PAPEIS_GESTAO_MODULO = [PAPEL.RH, PAPEL.ADMIN]
+// Quem GERENCIA o módulo (calendário, ajuste manual, períodos...) e quem tem a
+// VISÃO GERAL não depende mais de papel: é a chefia do setor de RH configurado
+// (presenca_culto_config), mais ADMIN; o Tesoureiro configurado no módulo também
+// tem a visão geral (não qualquer um com o papel TESOUREIRO).
+// Ver permissoesPresenca() em lib/presencaCulto.ts.
 
 // -----------------------------------------------------------------------------
 // Etapa em que a justificativa está (calculada, não fica no banco)
@@ -226,6 +225,25 @@ export interface SetorSuperior {
   superior_id: string
   atualizado_por: string | null
   atualizado_em: string
+}
+
+export interface ConfigPresenca {
+  setor_rh_id: string | null
+  setor_rh_nome: string | null
+  aprovador_final_id: string | null // configurado (null = gestor do setor de RH)
+  aprovador_final_efetivo_id: string | null
+  aprovador_final_nome: string | null
+  coordenador_rh_id: string | null
+  coordenador_rh_nome: string | null
+  tesoureiro_id: string | null // configurado (null = papel TESOUREIRO)
+  tesoureiro_efetivo_id: string | null
+  tesoureiro_nome: string | null
+  atualizado_em: string | null
+}
+
+export interface PermissoesPresenca {
+  gestao: boolean // calendário, ajuste manual, períodos, configurações, ranking geral
+  visao_geral: boolean // todas as justificativas (só leitura)
 }
 
 export interface EntidadeAssistente {

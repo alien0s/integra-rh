@@ -1,0 +1,1 @@
+export { presencaCultoService } from './presencaCultoService'

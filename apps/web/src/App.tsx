@@ -15,6 +15,7 @@ import { CursosPage } from "@/features/cursos"
 import { FeriasPage } from "@/features/ferias"
 import { LogsPage } from "@/features/logs"
 import { PontoPage } from "@/features/ponto"
+import { PresencaCultoPage } from "@/features/presenca-culto"
 import { ConfiguracoesPage } from "@/features/configuracoes"
 import { TabelasPage } from "@/features/tabelas"
 import { UsuariosPage } from "@/features/usuarios"
@@ -99,6 +100,11 @@ export function App() {
           <Route element={<RequireModulo moduloCodigo="vr" />}>
             <Route path="/vr" element={<VrPage />} />
           </Route>
+          
+          <Route element={<RequireModulo moduloCodigo="presenca_culto" />}>
+            <Route path="/presenca-culto" element={<PresencaCultoPage />} />
+          </Route>
+          
         </Route>
 
         <Route path="/" element={<Navigate to={LANDING_ROUTE} replace />} />

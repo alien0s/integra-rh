@@ -1,9 +1,18 @@
+// apps/api/src/scripts/testePresencaCulto.ts
+// Testa o fluxo completo da Presença no Culto direto pela lib (sem HTTP).
+// Usa datas de fev/2020 (ninguém tem registro lá) e apaga tudo no final.
+//
+// Rodar de apps/api:
+//   npx tsx --env-file=../../.env src/scripts/testePresencaCulto.ts
+
 import { getDatabase } from "../lib/database.js";
 import {
   aplicarTransicao,
   buscarUsuarioComAprovadores,
   listarHistorico,
   listarUsuarios,
+  obterConfig,
+  permissoesPresenca,
   resumoDoUsuario,
   salvarCalendarioDoMes,
   filaDoLider,
@@ -19,7 +28,7 @@ import {
   patchDecisaoLider,
   patchJustificar,
 } from "../lib/presencaCulto.regras.js";
-import { ACAO_HISTORICO } from "../types/presencaCulto.js";
+import { ACAO_HISTORICO, PAPEIS_COM_ETAPA_LIDER } from "../types/presencaCulto.js";
 
 const ANO = 2020;
 const MES = 2;
@@ -28,6 +37,7 @@ const INICIO = "2020-02-01";
 const FIM = "2020-02-29";
 
 let falhas = 0;
+let pulou = false;
 function confere(condicao: any, descricao: string, detalhe?: any) {
   if (condicao) {
     console.log(`  ✅ ${descricao}`);
@@ -38,23 +48,87 @@ function confere(condicao: any, descricao: string, detalhe?: any) {
 }
 
 function titulo(texto: string) {
-    console.log(`\n▶ ${texto}`);
+  console.log(`\n▶ ${texto}`);
 }
 
 
 async function main() {
   const sql: any = getDatabase();
 
-  // ── 0. Escolhe um colaborador com etapa de líder ─────────────────────────
+  // ── 0. Estrutura do RH (só leitura, não grava nada) ──────────────────────
+  titulo("Estrutura do RH (configuração + escada dentro do setor)");
+
+  const config = await obterConfig();
+  confere(config.setor_rh_id, `Setor de RH configurado: ${config.setor_rh_nome}`, config);
+  confere(config.aprovador_final_efetivo_id, `Aprovador final: ${config.aprovador_final_nome}`);
+  confere(config.tesoureiro_efetivo_id, `Tesoureiro: ${config.tesoureiro_nome}`);
+
+  const final = config.aprovador_final_efetivo_id;
+  const coordRh = config.coordenador_rh_id;
+  const pessoasRh = (await listarUsuarios()).filter((u: any) => u.setor_id === config.setor_rh_id);
+
+  const daFinal = final ? await buscarUsuarioComAprovadores(final) : null;
+  confere(
+    daFinal && typeof daFinal.aprovadores !== "string" &&
+      daFinal.aprovadores.lider_id === null &&
+      daFinal.aprovadores.final_aprovador_id === config.tesoureiro_efetivo_id,
+    "Falta do aprovador final → direto pro Tesoureiro",
+    daFinal?.aprovadores,
+  );
+
+  if (coordRh) {
+    const daCoord = await buscarUsuarioComAprovadores(coordRh);
+    confere(
+      daCoord && typeof daCoord.aprovadores !== "string" &&
+        daCoord.aprovadores.lider_id === null && daCoord.aprovadores.final_aprovador_id === final,
+      `Falta da coordenadora (${config.coordenador_rh_nome}) → etapa única com o aprovador final`,
+      daCoord?.aprovadores,
+    );
+
+    const colegaRh = pessoasRh.find(
+      (u: any) => u.id !== coordRh && u.id !== final && (PAPEIS_COM_ETAPA_LIDER as string[]).includes(u.papel),
+    );
+    if (colegaRh) {
+      const doColega = await buscarUsuarioComAprovadores(colegaRh.id);
+      confere(
+        doColega && typeof doColega.aprovadores !== "string" &&
+          doColega.aprovadores.lider_id === coordRh && doColega.aprovadores.final_aprovador_id === final,
+        `Falta de ${colegaRh.nome} (RH) → coordenadora → aprovador final`,
+        doColega?.aprovadores,
+      );
+    } else {
+      console.log("  ⏭️  Ninguém além da chefia no setor de RH pra testar a escada de dois degraus.");
+    }
+
+    const pCoord = await permissoesPresenca(coordRh, "COORDENADOR");
+    confere(pCoord.gestao && pCoord.visao_geral, "Coordenadora do RH gerencia o módulo");
+  } else {
+    console.log("  ⏭️  Setor de RH sem coordenador (manager_id) cadastrado.");
+  }
+
+  if (final) {
+    const pFinal = await permissoesPresenca(final, "RH");
+    confere(pFinal.gestao, "Aprovador final gerencia o módulo");
+  }
+
+  const comum = pessoasRh.find((u: any) => u.id !== coordRh && u.id !== final && u.papel === "COLABORADOR");
+  if (comum) {
+    const pComum = await permissoesPresenca(comum.id, comum.papel);
+    confere(!pComum.gestao && !pComum.visao_geral, `${comum.nome} (colaborador do RH) NÃO gerencia o módulo`);
+  }
+
+  // ── 1. Escolhe alguém com etapa de líder ─────────────────────────────────
   titulo("Preparação");
 
   const usuarios = await listarUsuarios();
   let colaborador: any = null;
   let aprovadores: any = null;
+  let motivoAprovadores: string | null = null;
 
   for (const u of usuarios) {
-    if (u.papel !== "COLABORADOR") continue;
+    if (!(PAPEIS_COM_ETAPA_LIDER as string[]).includes(u.papel)) continue;
     const ctx = await buscarUsuarioComAprovadores(u.id);
+    if (ctx && typeof ctx.aprovadores === "string") motivoAprovadores = ctx.aprovadores;
     if (ctx && typeof ctx.aprovadores !== "string" && ctx.aprovadores.lider_id) {
       const [linha] = await sql`SELECT codigo_aps_entidade FROM users WHERE id = ${u.id}`;
       if (!linha?.codigo_aps_entidade) continue;
@@ -65,12 +139,13 @@ async function main() {
   }
 
   if (!colaborador) {
+    pulou = true;
     console.log(`
-  ⚠️  Não achei nenhum COLABORADOR com líder resolvido.
+  ⚠️  Não achei ninguém com etapa de líder pra testar.${motivoAprovadores ? `\n     Motivo: ${motivoAprovadores}` : ""}
      Confira:
        1. A Norma é o gestor_id do setor "Depto de Recursos Humanos"?
-       2. Existe algum setor com gestor_id preenchido e colaboradores nele?
-       3. Esses colaboradores têm codigo_aps_entidade?
+       2. Existe algum setor com gestor_id preenchido e pessoas nele (fora o próprio gestor)?
+       3. Essas pessoas têm codigo_aps_entidade?
 `);
     return;
   }
@@ -244,13 +319,13 @@ async function main() {
 }
 
 async function limpar() {
-    const sql: any = getDatabase();
-    await sql`
+  const sql: any = getDatabase();
+  await sql`
     DELETE FROM presenca_culto
-        WHERE data BETWEEN ${INICIO} AND ${FIM}
-            AND nome IS NOT NULL
-    `;
-    await sql`DELETE FROM presenca_culto_calendario WHERE data BETWEEN ${INICIO} AND ${FIM}`;
+     WHERE data BETWEEN ${INICIO} AND ${FIM}
+       AND nome IS NOT NULL
+  `;
+  await sql`DELETE FROM presenca_culto_calendario WHERE data BETWEEN ${INICIO} AND ${FIM}`;
 }
 
 main()
@@ -265,8 +340,9 @@ main()
     } catch (e) {
       console.error("Falha ao limpar os dados de teste:", e);
     }
-    console.log(falhas === 0 ? "\n🎉 Tudo certo!" : `\n⚠️  ${falhas} verificação(ões) falharam.`);
+    if (pulou) console.log("\n⏭️  Teste não executado (falta configuração).");
+    else console.log(falhas === 0 ? "\n🎉 Tudo certo!" : `\n⚠️  ${falhas} verificação(ões) falharam.`);
     const sql: any = getDatabase();
     await sql.end?.({ timeout: 5 });
-    process.exit(falhas === 0 ? 0 : 1);
+    process.exit(falhas === 0 && !pulou ? 0 : 1);
   });

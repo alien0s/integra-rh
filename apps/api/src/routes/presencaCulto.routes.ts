@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { extname } from "node:path";
 
-import type  { FastifyInstance } from "fastify";
+import type { FastifyInstance } from "fastify";
 
 import {
   aplicarTransicao,
+  atualizarConfig,
+  obterConfig,
+  permissoesPresenca,
   aplicarTransicaoEmLote,
   atualizarPeriodo,
   buscarRegistro,
@@ -13,6 +16,7 @@ import {
   criarPeriodo,
   datasDoCalendario,
   definirSuperiorDoSetor,
+  definirAssistenteDaEntidade,
   excluirPeriodo,
   filaDoLider,
   filaFinal,
@@ -27,11 +31,13 @@ import {
   listarRegistrosPorData,
   listarRegistrosSemUsuario,
   listarSetoresComSuperior,
+  listarEntidadesComAssistente,
   listarUsuarios,
   periodoVigente,
   buscarPeriodo,
   rankingDoPeriodo,
   removerSuperiorDoSetor,
+  removerAssistenteDaEntidade,
   resumoDoUsuario,
   salvarCalendarioDoMes,
 } from "../lib/presencaCulto.js";
@@ -54,12 +60,7 @@ import {
 import { rodaComoUsuario } from "../lib/database.js";
 import { emitirParaUsuario } from "../lib/notificacoes.js";
 import { getObjectStream, uploadObject } from "../lib/storage.js";
-import {
-    ACAO_HISTORICO,
-    ANEXO_PASTA_MINIO,
-    PAPEIS_GESTAO_MODULO,
-    PAPEIS_VISAO_GERAL,
-} from "../types/presencaCulto.js";
+import { ACAO_HISTORICO, ANEXO_PASTA_MINIO } from "../types/presencaCulto.js";
 
 /**
  * Rotas do módulo Presença no Culto. Fluxo da justificativa:
@@ -75,17 +76,21 @@ const TABELA = "presenca_culto";
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */
 
-// Libera só os papéis informados (roda depois do app.authenticate)
-function somentePapeis(papeis: string[]) {
+// Permissões do módulo vêm da configuração (chefia do setor de RH + ADMIN;
+// visão geral também pro Tesoureiro) — ver permissoesPresenca na lib.
+function exigirPermissao(tipo: "gestao" | "visao_geral") {
   return async (request: any, reply: any) => {
-    if (!papeis.includes(request.user?.papelCodigo)) {
+    const p = await rodaComoUsuario(request.user, () =>
+      permissoesPresenca(request.user.id, request.user.papelCodigo),
+    );
+    if (!p[tipo]) {
       return reply.code(403).send({ message: "Sem permissão para esta ação." });
     }
   };
 }
 
-const ehVisaoGeral = (papel:string) => (PAPEIS_VISAO_GERAL as string[]).includes(papel);
-const ehGestaoModulo = (papel:string) => (PAPEIS_GESTAO_MODULO as string[]).includes(papel);
+const exigirGestao = exigirPermissao("gestao");
+const exigirVisaoGeral = exigirPermissao("visao_geral");
 
 // ?ano=2026&mes=11 (padrão: mês atual em Manaus)
 function mesDaQuery(query: any) {
@@ -113,7 +118,7 @@ function formatarJustificativa(r: any) {
 }
 
 function formatarRegistro(r: any) {
-    return { ...r, data: paraDataISO(r.data), etapa: etapaDoRegistro(r) };
+  return { ...r, data: paraDataISO(r.data), etapa: etapaDoRegistro(r) };
 }
 
 // O anexo enviado tem que ter sido enviado por quem está justificando
@@ -146,7 +151,7 @@ async function podeVerRegistro(r: any, user: any) {
   if (r.user_id === id || r.lider_id === id || r.final_aprovador_id === id || r.justificado_por === id) {
     return true;
   }
-  if (ehVisaoGeral(user.papelCodigo)) return true;
+  if ((await permissoesPresenca(user.id, user.papelCodigo)).visao_geral) return true;
   if (!r.user_id) return false;
   const dono = await buscarUsuarioComAprovadores(r.user_id);
   return !!dono && typeof dono.aprovadores !== "string" && dono.aprovadores.lider_id === id;
@@ -404,7 +409,8 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
         if (!ctx) return reply.code(404).send({ message: "Usuário não encontrado." });
 
         const souLider = typeof ctx.aprovadores !== "string" && ctx.aprovadores.lider_id === request.user.id;
-        if (!souLider && !ehVisaoGeral(request.user.papelCodigo)) {
+        const { visao_geral } = await permissoesPresenca(request.user.id, request.user.papelCodigo);
+        if (!souLider && !visao_geral) {
           return reply.code(403).send({ message: "Este colaborador não é da sua equipe." });
         }
 
@@ -536,7 +542,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.get(
     "/presenca-culto/aprovacoes",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_VISAO_GERAL as string[])],
+      onRequest: [app.authenticate, exigirVisaoGeral],
       schema: { tags, summary: "Todas as justificativas do mês (visão geral)" },
     },
     async (request: any) => {
@@ -700,7 +706,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.put(
     "/presenca-culto/calendario",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: {
         tags,
         summary: "Define os dias de culto de um mês",
@@ -731,7 +737,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.get(
     "/presenca-culto/registros",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Registros de todos os colaboradores em um dia" },
     },
     async (request: any, reply: any) => {
@@ -753,7 +759,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.patch(
     "/presenca-culto/registros/:id/ajuste",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: {
         tags,
         summary: "RH ajusta status, hora e pontuação de um registro",
@@ -799,7 +805,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.get(
     "/presenca-culto/sem-usuario",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Registros sem colaborador vinculado (código APS não encontrado)" },
     },
     async (request: any) => {
@@ -815,7 +821,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.get(
     "/presenca-culto/usuarios",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Usuários ativos (id, nome, setor, papel)" },
     },
     async (request: any) => {
@@ -839,7 +845,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.get(
     "/presenca-culto/setores",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Setores com gestor e superior configurados" },
     },
     async (request: any) => {
@@ -853,7 +859,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.put(
     "/presenca-culto/setores/:setorId/superior",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: {
         tags,
         summary: "Define quem aprova quando quem faltou é o gestor do setor",
@@ -885,7 +891,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.delete(
     "/presenca-culto/setores/:setorId/superior",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Remove o superior configurado do setor" },
     },
     async (request: any, reply: any) => {
@@ -893,6 +899,126 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
         const removido = await removerSuperiorDoSetor(request.params.setorId);
         if (!removido) return reply.code(404).send({ message: "Nenhum superior configurado para este setor." });
         return { data: { setor_id: request.params.setorId } };
+      });
+    },
+  );
+
+  /* ── Permissões e configuração do módulo ─────────────────────────────── */
+
+  // O que o usuário logado pode fazer (o front usa pra mostrar as abas)
+  app.get(
+    "/presenca-culto/permissoes",
+    {
+      onRequest: [app.authenticate],
+      schema: { tags, summary: "Permissões do usuário logado no módulo" },
+    },
+    async (request: any) => {
+      return rodaComoUsuario(request.user, async () => {
+        return { data: await permissoesPresenca(request.user.id, request.user.papelCodigo) };
+      });
+    },
+  );
+
+  app.get(
+    "/presenca-culto/config",
+    {
+      onRequest: [app.authenticate, exigirGestao],
+      schema: { tags, summary: "Configuração do módulo (setor de RH, aprovador final, Tesoureiro)" },
+    },
+    async (request: any) => {
+      return rodaComoUsuario(request.user, async () => ({ data: await obterConfig() }));
+    },
+  );
+
+  app.put(
+    "/presenca-culto/config",
+    {
+      onRequest: [app.authenticate, exigirGestao],
+      schema: {
+        tags,
+        summary: "Atualiza a configuração do módulo (null = volta pro padrão)",
+        body: {
+          type: "object",
+          properties: {
+            setor_rh_id: { type: ["string", "null"] },
+            aprovador_final_id: { type: ["string", "null"] },
+            tesoureiro_id: { type: ["string", "null"] },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request: any, reply: any) => {
+      return rodaComoUsuario(request.user, async () => {
+        try {
+          return { data: await atualizarConfig(request.body, request.user.id) };
+        } catch (error) {
+          request.log.warn({ error }, "Falha ao atualizar a configuração da presença");
+          return reply.code(400).send({ message: "Setor ou usuário inválido." });
+        }
+      });
+    },
+  );
+
+  /* ── Tesoureiro Assistente por entidade ──────────────────────────────── */
+
+  app.get(
+    "/presenca-culto/entidades",
+    {
+      onRequest: [app.authenticate, exigirGestao],
+      schema: { tags, summary: "Entidades com o Tesoureiro Assistente configurado" },
+    },
+    async (request: any) => {
+      return rodaComoUsuario(request.user, async () => {
+        const lista = await listarEntidadesComAssistente();
+        return { data: lista, total: lista.length };
+      });
+    },
+  );
+
+  app.put(
+    "/presenca-culto/entidades/:entityId/assistente",
+    {
+      onRequest: [app.authenticate, exigirGestao],
+      schema: {
+        tags,
+        summary: "Define o Tesoureiro Assistente da entidade (último degrau da escada)",
+        body: {
+          type: "object",
+          required: ["assistente_id"],
+          properties: { assistente_id: { type: "string" } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request: any, reply: any) => {
+      return rodaComoUsuario(request.user, async () => {
+        try {
+          const linha = await definirAssistenteDaEntidade(
+            request.params.entityId,
+            request.body.assistente_id,
+            request.user.id,
+          );
+          return { data: linha };
+        } catch (error) {
+          request.log.warn({ error }, "Falha ao definir assistente da entidade");
+          return reply.code(400).send({ message: "Entidade ou usuário inválido." });
+        }
+      });
+    },
+  );
+
+  app.delete(
+    "/presenca-culto/entidades/:entityId/assistente",
+    {
+      onRequest: [app.authenticate, exigirGestao],
+      schema: { tags, summary: "Remove o Tesoureiro Assistente configurado da entidade" },
+    },
+    async (request: any, reply: any) => {
+      return rodaComoUsuario(request.user, async () => {
+        const removido = await removerAssistenteDaEntidade(request.params.entityId);
+        if (!removido) return reply.code(404).send({ message: "Nenhum assistente configurado para esta entidade." });
+        return { data: { entity_id: request.params.entityId } };
       });
     },
   );
@@ -930,7 +1056,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.post(
     "/presenca-culto/periodos",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: {
         tags,
         summary: "Cria um período de premiação",
@@ -953,7 +1079,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.patch(
     "/presenca-culto/periodos/:id",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Atualiza (ou fecha) um período de premiação", body: schemaPeriodo },
     },
     async (request: any, reply: any) => {
@@ -973,7 +1099,7 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
   app.delete(
     "/presenca-culto/periodos/:id",
     {
-      onRequest: [app.authenticate, somentePapeis(PAPEIS_GESTAO_MODULO as string[])],
+      onRequest: [app.authenticate, exigirGestao],
       schema: { tags, summary: "Exclui um período de premiação" },
     },
     async (request: any, reply: any) => {
@@ -1002,7 +1128,8 @@ export async function presencaCultoRoutes(app: FastifyInstance) {
         if (!periodo) return reply.code(404).send({ message: "Nenhum período de premiação encontrado." });
 
         let userIds: string[] | undefined;
-        if (!ehGestaoModulo(request.user.papelCodigo)) {
+        const { gestao } = await permissoesPresenca(request.user.id, request.user.papelCodigo);
+        if (!gestao) {
           const equipe = await listarEquipeDoLider(request.user.id);
           if (!equipe.length) {
             return reply.code(403).send({ message: "Sem permissão para ver o ranking." });
