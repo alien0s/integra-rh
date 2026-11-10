@@ -61,10 +61,12 @@ import type { ApiListResponse, ApiResponse } from "../types/api.js";
  * tabelas do VR (migration 010) — o banco só libera as linhas pra esses papéis
  * (`app.papel`). Se mudar aqui, mude lá também.
  */
-const PAPEIS_LIBERADOS_VR = new Set(["ADMIN", "DP", "COORDENADOR DP", "ASSISTENTE", "TESOUREIRO"]);
+const PAPEIS_LIBERADOS_VR = new Set(["ADMIN", "ASSISTENTE", "TESOUREIRO"]);
+const SETOR_RH = "Recursos Humanos";
 
-function podeGerenciarVr(user: { papelCodigo?: string | null }): boolean {
-  return Boolean(user.papelCodigo && PAPEIS_LIBERADOS_VR.has(user.papelCodigo));
+function podeGerenciarVr(user: { papelCodigo?: string | null; setor?: string | null }): boolean {
+  if (user.papelCodigo && PAPEIS_LIBERADOS_VR.has(user.papelCodigo)) return true;
+  return user.setor === SETOR_RH;
 }
 
 const FORMATOS_EXPORTACAO = ["pdf", "txt", "xlsx"] as const;
