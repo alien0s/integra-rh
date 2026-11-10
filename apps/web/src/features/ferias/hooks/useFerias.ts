@@ -91,6 +91,17 @@ export function useFerias(enabled = true) {
     await carregar()
   }
 
+  /**
+   * Exclui definitivamente uma solicitação — só ADMIN (o backend libera as
+   * duas travas, dono e status CANCELADO, só pra ele; ver excluirSolicitacao
+   * em apps/api/src/lib/ferias.ts). Usado na Visão geral pra limpar um
+   * lançamento errado sem depender do dono cancelar primeiro.
+   */
+  async function excluir(id: string) {
+    await feriasService.excluir(id)
+    setSolicitacoes((atual) => atual.filter((s) => s.id !== id))
+  }
+
   return {
     solicitacoes,
     isLoading,
@@ -101,6 +112,7 @@ export function useFerias(enabled = true) {
     rejeitar,
     cancelar,
     registrarManual,
+    excluir,
     recarregar: carregar,
   }
 }

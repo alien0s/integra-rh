@@ -308,7 +308,7 @@ export function TabelasList() {
             />
           </TabsContent>
           <TabsContent value="modulos" forceMount className="m-0 min-w-0 data-[state=inactive]:hidden">
-            <ModulosVisibilidadeAdmin papeis={papeisState.papeis} />
+            <ModulosVisibilidadeAdmin papeis={papeisState.papeis} setores={setoresState.setores} />
           </TabsContent>
         </div>
       </Tabs>

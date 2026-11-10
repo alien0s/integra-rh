@@ -118,3 +118,46 @@ export interface AtividadeUsuario {
   euFizFoi: boolean
   icone: 'arquivo' | 'documento' | 'curso' | 'obrigacao' | 'folga' | 'divergencia' | 'ferias'
 }
+
+/** Um usuário "online" agora (heartbeat recente) — card da listagem de Usuários. */
+export interface UsuarioOnline {
+  id: string
+  nome: string
+  fotoUrl: string
+  iniciais: string
+}
+
+/** Um usuário que esteve online recentemente, mas já saiu da janela de "online agora". */
+export interface UsuarioUltimoOnline extends UsuarioOnline {
+  /** Último heartbeat (ISO). */
+  ultimoAcesso: string
+}
+
+/** Resumo de presença pro card acima da tabela de Usuários. */
+export interface PresencaResumo {
+  online: UsuarioOnline[]
+  ultimosOnline: UsuarioUltimoOnline[]
+  entraramHoje: number
+}
+
+/**
+ * Um setor vinculado a um usuário (tabela `user_setor` — ver migration
+ * 040_users_multiplos_setores.sql). `principal` é o equivalente, durante a
+ * transição, ao `usuario.setor` antigo (único) — o backend mantém os dois
+ * sincronizados sempre que o principal muda.
+ */
+export interface UsuarioSetorVinculo {
+  id: string
+  userId: string
+  setorId: string
+  setorNome: string
+  principal: boolean
+  createdAt: string
+}
+
+/** Payload para vincular mais um setor a um usuário. */
+export interface AdicionarUsuarioSetorInput {
+  setorId: string
+  /** Omitido/false = vínculo comum; true desmarca o principal anterior. */
+  principal?: boolean
+}

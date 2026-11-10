@@ -44,9 +44,19 @@ interface NovaSolicitacaoFormProps {
   /**
    * Já tem férias APROVADAS neste período aquisitivo (ciclo de 12 meses) —
    * também bloqueia pedir férias de novo (regra validada também no backend,
-   * ver SolicitacaoFeriasJaAprovadaError). Folga continua liberada.
+   * ver SolicitacaoFeriasJaAprovadaError). Folga continua liberada. Só vale
+   * pro ciclo VIGENTE (ancorado em "hoje") — ver `cicloAquisitivoFim` abaixo,
+   * que destrava assim que o início escolhido já é do próximo ciclo.
    */
   temFeriasAprovadaNoCiclo?: boolean
+  /**
+   * Fim (ISO) do período aquisitivo vigente — o dia seguinte já é do PRÓXIMO
+   * ciclo. Usado pra não bloquear por `temFeriasAprovadaNoCiclo` quando o
+   * início escolhido no calendário já cai no próximo ciclo (mesma regra do
+   * backend, que ancora a checagem de "já aprovada" na data de início do
+   * pedido, não em "hoje" — ver criarSolicitacao em apps/api/src/lib/ferias.ts).
+   */
+  cicloAquisitivoFim?: string | null
   /**
    * Exceção liberada pelo DP (aba "Exceções"): quem tem `podeFracionarFerias`
    * só pede 10 ou 15 dias por vez no calendário (nunca mais os 30 corridos —
@@ -94,6 +104,12 @@ function formatarData(data?: Date): string {
   return data ? format(data, 'dd/MM/yyyy') : ''
 }
 
+/** Converte "YYYY-MM-DD" numa Date local à meia-noite (mesmo helper do backend). */
+function dataLocalDeISO(iso: string): Date {
+  const [ano, mes, dia] = iso.split('-').map(Number)
+  return new Date(ano, mes - 1, dia)
+}
+
 /** Máscara dd/MM/yyyy enquanto o usuário digita (só dígitos + barras). */
 function mascararData(valor: string): string {
   const d = valor.replace(/\D/g, '').slice(0, 8)
@@ -121,6 +137,7 @@ export function NovaSolicitacaoForm({
   onSolicitar,
   temFeriasPendente = false,
   temFeriasAprovadaNoCiclo = false,
+  cicloAquisitivoFim = null,
   podeFracionarFerias = false,
   podeVenderFerias = false,
   exigeTrintaDias = false,
@@ -227,12 +244,25 @@ export function NovaSolicitacaoForm({
   // feriado). Derivado de feriadoDates — recalculado só quando ele muda.
   const feriadoOuVesperaDates = feriadoDates.flatMap((d) => [d, addDays(d, -1)])
 
+  // O início escolhido já cai no PRÓXIMO ciclo aquisitivo (depois do fim do
+  // vigente) — nesse caso `temFeriasAprovadaNoCiclo` (que só reflete o ciclo
+  // vigente, ancorado em "hoje") não deve travar: o próximo ciclo ainda está
+  // livre. Sem seleção ainda, assume que é o ciclo vigente (mostra o aviso
+  // por padrão). Espelha o backend, que ancora essa checagem na data de
+  // início do pedido (ver criarSolicitacao em apps/api/src/lib/ferias.ts).
+  const cicloFimDate = cicloAquisitivoFim ? dataLocalDeISO(cicloAquisitivoFim) : null
+  const inicioEhProximoCiclo = Boolean(
+    periodo?.from && cicloFimDate && isBefore(cicloFimDate, periodo.from),
+  )
+
   // Bloqueia pedir férias de novo enquanto já houver uma pendente OU já
   // aprovada neste ciclo aquisitivo (folga continua liberada em ambos os
-  // casos).
-  const bloqueadoPorJaAprovada = tipo === 'ferias' && temFeriasAprovadaNoCiclo
+  // casos) — a aprovada no ciclo não trava se o início escolhido já é do
+  // próximo ciclo.
+  const bloqueadoPorJaAprovada =
+    tipo === 'ferias' && temFeriasAprovadaNoCiclo && !inicioEhProximoCiclo
   const bloqueadoPorPendencia =
-    tipo === 'ferias' && (temFeriasPendente || temFeriasAprovadaNoCiclo)
+    tipo === 'ferias' && (temFeriasPendente || bloqueadoPorJaAprovada)
 
   // Limites: não permite datas/meses anteriores a hoje.
   const hoje = startOfToday()

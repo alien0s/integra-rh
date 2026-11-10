@@ -48,6 +48,8 @@ interface FeriasRequestCardProps {
   onAceitarAjuste?: (id: string) => Promise<unknown> | void
   onRejeitar?: (id: string, motivo: string) => void
   onCancelar?: (id: string, motivo?: string | null) => void
+  /** Exclusão definitiva — só exposta pro ADMIN, independente de status (ver excluirSolicitacao na API). */
+  onExcluir?: (id: string) => Promise<unknown> | void
 }
 
 /** Rótulo e cores de cada status exibido no topo do card. */
@@ -91,6 +93,11 @@ const STATUS_CONFIG: Record<
   },
 }
 
+/** Só o primeiro nome — o card não tem espaço pra nome completo em cada etapa. */
+function primeiroNome(nome?: string): string | undefined {
+  return nome?.trim().split(/\s+/)[0]
+}
+
 // Cada papel decide sua etapa; Coord. DP só age como chefia de suas subordinadas DP.
 // ADMIN mantém intervenção pela API, sem botões de aprovação na interface.
 /** Estado de uma etapa de aprovação. */
@@ -108,12 +115,14 @@ function EtapaProgresso({
   em,
   estado,
   textoDispensado = 'dispensada',
+  textoPendente = 'pendente',
 }: {
   rotulo: string
   nome?: string
   em?: string
   estado: EstadoEtapa
   textoDispensado?: string
+  textoPendente?: string
 }) {
   const feito = estado === 'feito'
   const dispensado = estado === 'dispensado'
@@ -133,10 +142,10 @@ function EtapaProgresso({
         {rotulo}:{' '}
         <span className={feito ? 'font-medium text-foreground' : 'italic'}>
           {feito
-            ? `${nome ?? '—'}${em ? ` · ${em}` : ''}`
+            ? `${primeiroNome(nome) ?? '—'}${em ? ` · ${em}` : ''}`
             : dispensado
               ? textoDispensado
-              : 'pendente'}
+              : textoPendente}
         </span>
       </span>
     </div>
@@ -157,6 +166,7 @@ export function FeriasRequestCard({
   onAceitarAjuste,
   onRejeitar,
   onCancelar,
+  onExcluir,
 }: FeriasRequestCardProps) {
   const {
     id,
@@ -185,6 +195,7 @@ export function FeriasRequestCard({
     motivoCancelamento,
     periodoSugerido,
     motivoAjuste,
+    observacoes,
   } = solicitacao
 
   // Período de férias como range para o calendário (somente visualização).
@@ -196,6 +207,8 @@ export function FeriasRequestCard({
   const [cancelamentoAberto, setCancelamentoAberto] = useState(false)
   const [motivoCancel, setMotivoCancel] = useState('')
   const [aceitandoAjuste, setAceitandoAjuste] = useState(false)
+  const [exclusaoAberta, setExclusaoAberta] = useState(false)
+  const [excluindo, setExcluindo] = useState(false)
 
   function confirmarRejeicao() {
     onRejeitar?.(id, motivo.trim())
@@ -215,6 +228,15 @@ export function FeriasRequestCard({
       setAceitandoAjuste(false)
     }
   }
+  async function confirmarExclusao() {
+    setExcluindo(true)
+    try {
+      await onExcluir?.(id)
+      setExclusaoAberta(false)
+    } finally {
+      setExcluindo(false)
+    }
+  }
 
   // Ninguém decide sobre a própria solicitação (a de si mesmo é gerida na aba
   // Pessoal — cancelar). Some com as ações no card da Visão geral. Exceção:
@@ -223,8 +245,10 @@ export function FeriasRequestCard({
 
   const podeAprovarGestor =
     !ehProprio && status === 'PENDENTE' &&
-    (papel === 'GESTOR' || papel === 'COORDENADOR DP') &&
-    solicitacao.responsavelPrimeiraEtapaId === usuarioLogadoId
+    (papel === 'GESTOR' || papel === 'COORDENADOR') &&
+    usuarioLogadoId !== undefined &&
+    solicitacao.responsaveisPrimeiraEtapaIds.includes(usuarioLogadoId) &&
+    !solicitacao.aprovadoresEtapa1Ids.includes(usuarioLogadoId)
   const podeAprovarRh =
     !ehProprio && status === 'AGUARDANDO_RH' && papel === 'RH'
   const podeConfirmarAssistente =
@@ -235,8 +259,18 @@ export function FeriasRequestCard({
     !ehProprio &&
     status === 'APROVADA' &&
     (papel === 'RH' || papel === 'ASSISTENTE')
+  // ADMIN pode excluir qualquer solicitação, de qualquer status (inclusive a
+  // própria) — espelha o bypass de excluirSolicitacao na API (não exige
+  // CANCELADO nem dono). Útil pra limpar um lançamento errado direto da
+  // Visão geral, sem precisar cancelar primeiro.
+  const podeExcluirAdmin = papel === 'ADMIN'
   const temAcao =
-    podeAprovarGestor || podeAprovarRh || podeConfirmarAssistente || podeCancelarGestao || podeAceitarAjuste
+    podeAprovarGestor ||
+    podeAprovarRh ||
+    podeConfirmarAssistente ||
+    podeCancelarGestao ||
+    podeAceitarAjuste ||
+    podeExcluirAdmin
 
   // Aprovado só quando há um gestor que aprovou. Se passou de PENDENTE sem
   // gestor (fallback/setor sem gestor), a etapa foi dispensada — nesse caso a
@@ -339,6 +373,11 @@ export function FeriasRequestCard({
                 nome={aprovadoGestorNome}
                 em={aprovadoGestorEm}
                 estado={estadoGestor}
+                textoPendente={
+                  solicitacao.aprovadoresEtapa1Nomes.length > 0
+                    ? `aguardando mais aprovação (já aprovado por ${solicitacao.aprovadoresEtapa1Nomes.map((n) => primeiroNome(n)).join(', ')})`
+                    : 'pendente'
+                }
               />
             )}
             <EtapaProgresso
@@ -355,6 +394,12 @@ export function FeriasRequestCard({
               estado={status === 'APROVADA' ? 'feito' : 'pendente'}
             />
           </div>
+        )}
+
+        {observacoes && (
+          <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Observação:</span> {observacoes}
+          </p>
         )}
 
         {status === 'AJUSTE_SUGERIDO' && (
@@ -499,6 +544,45 @@ export function FeriasRequestCard({
                   </DialogClose>
                   <Button size="sm" variant="destructive" onClick={confirmarCancelamento}>
                     Cancelar férias
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+
+          {/* Excluir (ADMIN, independente do status) */}
+          {podeExcluirAdmin && (
+            <Dialog open={exclusaoAberta} onOpenChange={setExclusaoAberta}>
+              <DialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-red-300 text-red-600 transition-colors hover:bg-red-50 hover:text-red-700 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  Excluir
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Excluir solicitação</DialogTitle>
+                  <DialogDescription>
+                    Excluir definitivamente a solicitação de {funcionarioNome} ({periodo}).
+                    Esta ação não pode ser desfeita.
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <DialogClose asChild>
+                    <Button variant="ghost" size="sm" disabled={excluindo}>
+                      Cancelar
+                    </Button>
+                  </DialogClose>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={excluindo}
+                    onClick={confirmarExclusao}
+                  >
+                    {excluindo ? 'Excluindo…' : 'Excluir'}
                   </Button>
                 </DialogFooter>
               </DialogContent>

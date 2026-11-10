@@ -119,3 +119,17 @@ export interface ModuloVisibilidade {
   visivel: boolean
   liberadoAntecipado: boolean
 }
+
+/**
+ * Exceção de visibilidade de um módulo (sidebar + rota) para um setor —
+ * tabela `modulos_visibilidade_setor`. Ausência de uma combinação
+ * (moduloCodigo, setorId) nesta lista = visível (default). Combinada com
+ * `ModuloVisibilidade` (por papel) por E lógico: o módulo só aparece se o
+ * papel permitir E o(s) setor(es) do usuário também permitirem.
+ */
+export interface ModuloVisibilidadeSetor {
+  moduloCodigo: string
+  setorId: string
+  setorNome: string
+  visivel: boolean
+}

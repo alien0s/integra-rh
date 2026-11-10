@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 
-import { ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Pencil, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Pencil, Trash2, X } from 'lucide-react'
 
 import {
   AlertDialog,
@@ -34,6 +34,10 @@ import {
 } from '@/components/ui/table'
 import { useAuthUser } from '@/features/auth/hooks'
 import { podeEditarUsuario, podeExcluirUsuario } from '@/features/usuarios/lib/permissoes'
+import {
+  usePreferenciaFiltroFuncoesUsuarios,
+  usePreferenciaFiltroSetoresUsuarios,
+} from '@/lib/preferencias'
 import type { Usuario, UsuarioTableColumn } from '@/features/usuarios/types'
 
 interface UsuariosTableProps {
@@ -65,10 +69,9 @@ export function UsuariosTable({
   onExcluirUsuario,
 }: UsuariosTableProps) {
   const usuarioLogado = useAuthUser()
-  const [selectedSetores, setSelectedSetores] = useState<string[]>(
-    []
-  )
-  const [selectedFuncoes, setSelectedFuncoes] = useState<string[]>([])
+  // Persistidos (localStorage) — mantêm o filtro ao voltar do perfil de alguém.
+  const [selectedSetores, setSelectedSetores] = usePreferenciaFiltroSetoresUsuarios()
+  const [selectedFuncoes, setSelectedFuncoes] = usePreferenciaFiltroFuncoesUsuarios()
   // Usuário aguardando confirmação de exclusão (null = dialog fechado).
   const [usuarioParaExcluir, setUsuarioParaExcluir] = useState<Usuario | null>(
     null
@@ -113,6 +116,11 @@ export function UsuariosTable({
   const hasActiveFilters =
     selectedSetores.length > 0 || selectedFuncoes.length > 0
 
+  function limparFiltros() {
+    setSelectedSetores([])
+    setSelectedFuncoes([])
+  }
+
   const [pagina, setPagina] = useState(1)
 
   // Volta pra página 1 sempre que a base de dados ou os filtros mudam (senão
@@ -142,14 +150,14 @@ export function UsuariosTable({
   )
 
   function handleSetorToggle(setor: string, checked: boolean) {
-    setSelectedSetores((prev) =>
-      checked ? [...prev, setor] : prev.filter((s) => s !== setor)
+    setSelectedSetores(
+      checked ? [...selectedSetores, setor] : selectedSetores.filter((s) => s !== setor)
     )
   }
 
   function handleFuncaoToggle(funcao: string, checked: boolean) {
-    setSelectedFuncoes((prev) =>
-      checked ? [...prev, funcao] : prev.filter((f) => f !== funcao)
+    setSelectedFuncoes(
+      checked ? [...selectedFuncoes, funcao] : selectedFuncoes.filter((f) => f !== funcao)
     )
   }
 
@@ -161,9 +169,33 @@ export function UsuariosTable({
   return (
     <>
     <Card className="flex h-full flex-col overflow-hidden shadow-none">
+      {/* Fora da área de scroll (shrink-0), igual à paginação — os filtros
+          são persistidos (usePreferenciaFiltro*Usuarios), então um filtro
+          esquecido de uma visita anterior precisa ficar visível e fácil de
+          limpar, não escondido rolando a tabela pra cima. */}
+      {hasActiveFilters && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-6 py-2 text-sm text-muted-foreground">
+          <span>
+            {selectedSetores.length + selectedFuncoes.length} filtro(s) ativo(s)
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            onClick={limparFiltros}
+          >
+            Limpar filtros
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
       {/* Só esta região rola — cabeçalho (sticky) e paginação (fora daqui,
-          no footer abaixo) ficam sempre visíveis. */}
-      <CardContent className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-0">
+          no footer abaixo) ficam sempre visíveis. O componente <Table> injeta
+          seu próprio div com overflow-auto ao redor da tabela — sem
+          neutralizá-lo (via [&>div]), ele vira um 2º contêiner de scroll
+          aninhado dentro deste, e o sticky do cabeçalho gruda nele em vez de
+          grudar no scroll de verdade (deste CardContent), ficando "solto". */}
+      <CardContent className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-0 [&>div]:!overflow-visible">
         <Table>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow className="hover:bg-transparent">

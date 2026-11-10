@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 
 import {
   aceitarAjusteSolicitacao,
-  aprovarSolicitacao,
+  aprovarEtapa1,
   aprovarRhSolicitacao,
   atualizarExcecaoFerias,
   cancelarSolicitacao,
@@ -33,17 +33,19 @@ import {
 } from "../lib/ferias.js";
 import { ehEtapaDecisao, podeDecidirEtapa } from "../lib/feriasFluxo.js";
 import {
-  atualizarFluxoAprovador,
-  criarFluxoAprovador,
-  excluirFluxoAprovador,
-  FluxoAprovadorInvalidoError,
-  listFluxoAprovadores,
-  type FluxoAprovador,
-  type FluxoAprovadorInput,
-} from "../lib/fluxoAprovadores.js";
+  adicionarPapelEtapa1,
+  definirPapelEtapa,
+  listFluxoPapelPorEtapa,
+  removerPapelDaEtapa,
+  removerPapelEtapa,
+  PapelForaDoEscopoEtapa1Error,
+  type EtapaDecisorUnico,
+  type EtapaFluxo,
+  type FluxoPapelPorEtapa,
+} from "../lib/fluxoFeriasConfig.js";
 import { rodaComoUsuario } from "../lib/database.js";
 import { enviarEmail } from "../lib/email.js";
-import { emitirParaPapeis, emitirParaUsuario } from "../lib/notificacoes.js";
+import { emitirParaPapeis, emitirParaUsuario, emitirParaUsuarios } from "../lib/notificacoes.js";
 import {
   bloquearColaborador,
   exigirAcessoBeta,
@@ -51,6 +53,8 @@ import {
 } from "../plugins/auth.js";
 import { getApiConfig } from "../plugins/env.js";
 import type { ApiListResponse, ApiResponse } from "../types/api.js";
+import type { AuthUser } from "../types/auth.js";
+import type { FastifyReply, FastifyRequest } from "fastify";
 
 /**
  * Todo handler deste arquivo que toca `ferias_solicitacoes` roda dentro de
@@ -81,6 +85,61 @@ const PAPEIS_QUE_PODEM_REGISTRAR_FERIAS_MANUAL = new Set([
   "COORDENADOR DP",
 ]);
 
+/** Papéis que já enxergam a Visão geral (DP/RH) independente do setor da pessoa. */
+const PAPEIS_VISAO_GERAL_FERIAS = new Set(["DP", "COORDENADOR DP", "RH", "ASSISTENTE"]);
+/** Setor Recursos Humanos — quem for desse setor vê a Visão geral, seja qual for o papel. */
+const SETOR_RECURSOS_HUMANOS = "Recursos Humanos";
+/** Setor Departamento Pessoal — colaborador (papel base) desse setor também só visualiza. */
+const SETOR_DEPARTAMENTO_PESSOAL = "Departamento Pessoal";
+
+/**
+ * Libera GET /ferias/geral pra quem já tinha acesso por papel (DP/Coord.
+ * DP/RH/Assistente/ADMIN), mais quem for do setor Recursos Humanos
+ * (qualquer papel) e o colaborador comum lotado no setor Departamento
+ * Pessoal — só leitura: não dá nenhum papel novo de aprovação, só enxerga
+ * este painel (ver espelho no front, PAPEIS_DP_RH em FeriasOverview.tsx).
+ */
+async function exigirVisaoGeralFerias(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.user as AuthUser;
+  if (user.papelCodigo === undefined) return; // modo dev / auth desativada
+  if (user.papelCodigo === "ADMIN") return;
+  if (PAPEIS_VISAO_GERAL_FERIAS.has(user.papelCodigo)) return;
+  if (user.setor === SETOR_RECURSOS_HUMANOS) return;
+  if (user.papelCodigo === "COLABORADOR" && user.setor === SETOR_DEPARTAMENTO_PESSOAL) return;
+  await reply.code(403).send({ message: "Sem permissão para esta ação." });
+}
+
+/**
+ * Mesma regra de `bloquearColaborador`, exceto pro colaborador comum lotado
+ * no setor Recursos Humanos ou Departamento Pessoal — esses enxergam
+ * GET /ferias (só leitura; aprovar/recusar continua exigindo papel elevado
+ * em cada rota de decisão, inalteradas aqui). Quem já tem papel elevado
+ * (GESTOR/COORDENADOR/DP/RH/etc.) nem passa por aqui — não é COLABORADOR.
+ */
+async function bloquearColaboradorForaDaVisaoGeral(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.user as AuthUser;
+  if (user.papelCodigo !== "COLABORADOR") return;
+  if (user.setor === SETOR_RECURSOS_HUMANOS || user.setor === SETOR_DEPARTAMENTO_PESSOAL) return;
+  await reply
+    .code(403)
+    .send({ message: "Sem permissão para acessar este recurso." });
+}
+
+/**
+ * Libera as rotas de "Exceções" (fracionar/vender férias) pra quem já tinha
+ * acesso por papel (DP/Coord. DP/ADMIN), mais quem for do setor Recursos
+ * Humanos (qualquer papel) — mesma regra de `exigirVisaoGeralFerias`, já que
+ * RH também decide fracionamento/venda (ver espelho no front,
+ * PAPEIS_EXCECOES/ehSetorRh em FeriasOverview.tsx).
+ */
+async function exigirGerirExcecoesFerias(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.user as AuthUser;
+  if (user.papelCodigo === undefined) return; // modo dev / auth desativada
+  if (user.papelCodigo === "ADMIN" || user.papelCodigo === "DP" || user.papelCodigo === "COORDENADOR DP") return;
+  if (user.setor === SETOR_RECURSOS_HUMANOS) return;
+  await reply.code(403).send({ message: "Sem permissão para esta ação." });
+}
+
 
 /** "Primeiro Último" a partir do nome completo (ex.: "Enos Cardoso de Franca" -> "Enos Franca"). */
 function primeiroEUltimoNome(nome: string): string {
@@ -108,16 +167,18 @@ export async function feriasRoutes(app: FastifyInstance) {
   app.get<{ Reply: ApiListResponse<SolicitacaoFeriasDTO> }>(
     "/ferias",
     {
-      onRequest: [app.authenticate, bloquearColaborador],
+      onRequest: [app.authenticate, bloquearColaboradorForaDaVisaoGeral],
       schema: { tags: ["Férias"], summary: "Lista todas as solicitações" },
     },
     async (request) => {
       return rodaComoUsuario(request.user, async () => {
-        // GESTOR só vê a própria equipe; DP/RH/ADMIN veem todas.
-        const gestorId =
-          request.user.papelCodigo === "GESTOR" ? request.user.id : undefined;
+        // GESTOR/COORDENADOR só veem a própria equipe; DP/RH/ADMIN veem todas.
+        const aprovadorId =
+          request.user.papelCodigo === "GESTOR" || request.user.papelCodigo === "COORDENADOR"
+            ? request.user.id
+            : undefined;
         const solicitacoes = await listSolicitacoes(
-          gestorId, request.user.papelCodigo === "COORDENADOR DP",
+          aprovadorId, request.user.papelCodigo === "COORDENADOR DP",
         );
         return { data: solicitacoes, total: solicitacoes.length };
       });
@@ -157,8 +218,8 @@ export async function feriasRoutes(app: FastifyInstance) {
   app.get<{ Reply: ApiListResponse<SolicitacaoFeriasDTO> }>(
     "/ferias/equipe",
     {
-      onRequest: [app.authenticate, exigirPapeis("GESTOR")],
-      schema: { tags: ["Férias"], summary: "Férias da equipe do gestor" },
+      onRequest: [app.authenticate, exigirPapeis("GESTOR", "COORDENADOR")],
+      schema: { tags: ["Férias"], summary: "Férias da equipe do gestor/coordenador" },
     },
     async (request) => {
       return rodaComoUsuario(request.user, async () => {
@@ -175,7 +236,7 @@ export async function feriasRoutes(app: FastifyInstance) {
   }>(
     "/ferias/geral",
     {
-      onRequest: [app.authenticate, exigirPapeis("DP", "COORDENADOR DP", "RH", "ASSISTENTE")],
+      onRequest: [app.authenticate, exigirVisaoGeralFerias],
       schema: {
         tags: ["Férias"],
         summary: "Visão geral (DP/RH): quem entra e quem precisa tirar férias",
@@ -197,7 +258,7 @@ export async function feriasRoutes(app: FastifyInstance) {
   app.get<{ Reply: ApiListResponse<ExcecaoFeriasDTO> }>(
     "/ferias/excecoes",
     {
-      onRequest: [app.authenticate, exigirPapeis("DP", "COORDENADOR DP")],
+      onRequest: [app.authenticate, exigirGerirExcecoesFerias],
       schema: {
         tags: ["Férias"],
         summary: "Lista os colaboradores e suas exceções de fracionamento/venda",
@@ -221,7 +282,7 @@ export async function feriasRoutes(app: FastifyInstance) {
   }>(
     "/ferias/excecoes/:usuarioId",
     {
-      onRequest: [app.authenticate, exigirPapeis("DP", "COORDENADOR DP")],
+      onRequest: [app.authenticate, exigirGerirExcecoesFerias],
       schema: {
         tags: ["Férias"],
         summary: "Atualiza as exceções de fracionamento/venda de um colaborador",
@@ -294,13 +355,13 @@ export async function feriasRoutes(app: FastifyInstance) {
           throw error;
         }
 
-        const { solicitacao, statusInicial, gestorId } = resultado;
+        const { solicitacao, statusInicial, responsaveisIds } = resultado;
         const verbo =
           request.body.tipo === "FOLGA" ? "solicitou folga" : "solicitou férias";
 
-        if (statusInicial === "PENDENTE" && gestorId) {
-          // 1ª etapa: notifica o gestor do setor (acionável).
-          await emitirParaUsuario(gestorId, {
+        if (statusInicial === "PENDENTE" && responsaveisIds.length > 0) {
+          // 1ª etapa: notifica todo gestor/coordenador responsável (acionável).
+          await emitirParaUsuarios(responsaveisIds, {
             atorId: request.user.id,
             tipo: `${request.body.tipo}_SOLICITADA`,
             acao: verbo,
@@ -388,8 +449,13 @@ export async function feriasRoutes(app: FastifyInstance) {
   }>(
     "/ferias/:id/aprovar",
     {
-      onRequest: [app.authenticate, exigirPapeis("GESTOR", "COORDENADOR DP", "RH")],
-      schema: { tags: ["Férias"], summary: "Gestor ou RH aprova sua etapa atual" },
+      // O papel que decide RH/Assistente é configurável por grupo de entidade
+      // (fluxo_papel_por_etapa) — não dá mais pra travar numa lista fixa de
+      // papéis aqui. Só bloqueia COLABORADOR; a trava fina de verdade é
+      // podeDecidirEtapa() dentro do handler, com o papel já resolvido pro
+      // grupo da solicitação (info.papelEtapaAtual).
+      onRequest: [app.authenticate, bloquearColaborador],
+      schema: { tags: ["Férias"], summary: "Gestor, Coordenador ou o papel configurado aprova sua etapa atual" },
     },
     async (request, reply) => {
       return rodaComoUsuario(request.user, async () => {
@@ -403,16 +469,16 @@ export async function feriasRoutes(app: FastifyInstance) {
             .code(403)
             .send({ message: "Você não pode aprovar a sua própria solicitação." });
         }
-        const ehResponsavelLocal = info.responsavelPrimeiraEtapaId === request.user.id;
+        const ehResponsavelLocal = info.responsaveisPrimeiraEtapaIds.includes(request.user.id);
         if (
           (info.status !== "PENDENTE" && info.status !== "APROVADO_GESTOR") ||
-          !podeDecidirEtapa(request.user.papelCodigo, info.status, ehResponsavelLocal)
+          !podeDecidirEtapa(request.user.papelCodigo, info.status, ehResponsavelLocal, info.papelEtapaAtual)
         ) {
           return reply.code(403).send({ message: "Você não pode aprovar esta etapa da solicitação." });
         }
-        // Chefia local só decide os pedidos sob sua responsabilidade; ADMIN passa.
+        // Gestor/coordenador só decidem os pedidos sob sua responsabilidade; ADMIN passa.
         if (
-          (request.user.papelCodigo === "GESTOR" || request.user.papelCodigo === "COORDENADOR DP") &&
+          (request.user.papelCodigo === "GESTOR" || request.user.papelCodigo === "COORDENADOR") &&
           !ehResponsavelLocal
         ) {
           return reply
@@ -423,11 +489,28 @@ export async function feriasRoutes(app: FastifyInstance) {
         const aprovacaoRh = info.status === "APROVADO_GESTOR";
         const dto = aprovacaoRh
           ? await aprovarRhSolicitacao(request.params.id, request.user.id)
-          : await aprovarSolicitacao(request.params.id, request.user.id);
+          : await aprovarEtapa1(request.params.id, request.user.id);
         if (!dto) {
           return reply
             .code(404)
             .send({ message: "Solicitação não encontrada ou já decidida." });
+        }
+
+        const substantivo = info.tipo === "FOLGA" ? "folga" : "férias";
+
+        // 1ª etapa é multiaprovação: enquanto faltar outro gestor/coordenador
+        // aprovar, só avisa o colaborador do progresso — RH nem fica sabendo
+        // ainda (a etapa não terminou).
+        if (!aprovacaoRh && dto.status === "PENDENTE") {
+          await emitirParaUsuario(info.userId, {
+            atorId: request.user.id,
+            tipo: `${info.tipo}_APROVADA_PARCIAL`,
+            acao: `aprovou sua solicitação de ${substantivo} — aguardando mais aprovação`,
+            detalhe: info.periodo,
+            referenciaTabela: "ferias_solicitacoes",
+            referenciaId: request.params.id,
+          });
+          return { data: dto };
         }
 
         {
@@ -436,7 +519,6 @@ export async function feriasRoutes(app: FastifyInstance) {
           // Usa info.tipo (FERIAS ou FOLGA) — sem isso os dois textos ficam
           // sempre "férias" mesmo quando a solicitação original era folga, e o
           // card de "Atividades recentes" não dá pra saber do que se trata.
-          const substantivo = info.tipo === "FOLGA" ? "folga" : "férias";
           await emitirParaPapeis(aguardaAssistente ? ["ASSISTENTE"] : ["RH"], {
             atorId: request.user.id,
             tipo: `${info.tipo}_${aguardaAssistente ? "AGUARDA_ASSISTENTE" : "AGUARDA_RH"}`,
@@ -606,9 +688,9 @@ export async function feriasRoutes(app: FastifyInstance) {
           });
         }
 
-        const { solicitacao, statusInicial, gestorId } = resultado;
-        if (statusInicial === "PENDENTE" && gestorId) {
-          await emitirParaUsuario(gestorId, {
+        const { solicitacao, statusInicial, responsaveisIds } = resultado;
+        if (statusInicial === "PENDENTE" && responsaveisIds.length > 0) {
+          await emitirParaUsuarios(responsaveisIds, {
             atorId: request.user.id,
             tipo: `${solicitacao.tipo}_SOLICITADA`,
             acao: "aceitou o ajuste de data e aguarda aprovação",
@@ -643,10 +725,10 @@ export async function feriasRoutes(app: FastifyInstance) {
   }>(
     "/ferias/:id/recusar",
     {
-      onRequest: [
-        app.authenticate,
-        exigirPapeis("GESTOR", "COORDENADOR DP", "RH", "ASSISTENTE"),
-      ],
+      // Mesmo motivo do /aprovar: o papel de RH/Assistente é configurável
+      // por grupo — só bloqueia COLABORADOR aqui, a trava fina é
+      // podeDecidirEtapa() com o papel já resolvido (info.papelEtapaAtual).
+      onRequest: [app.authenticate, bloquearColaborador],
       schema: {
         tags: ["Férias"],
         summary: "Recusa uma solicitação (com justificativa)",
@@ -670,12 +752,15 @@ export async function feriasRoutes(app: FastifyInstance) {
             .send({ message: "Você não pode recusar a sua própria solicitação." });
         }
         const papel = request.user.papelCodigo;
-        const ehResponsavelLocal = info.responsavelPrimeiraEtapaId === request.user.id;
-        if (!ehEtapaDecisao(info.status) || !podeDecidirEtapa(papel, info.status, ehResponsavelLocal)) {
+        const ehResponsavelLocal = info.responsaveisPrimeiraEtapaIds.includes(request.user.id);
+        if (
+          !ehEtapaDecisao(info.status) ||
+          !podeDecidirEtapa(papel, info.status, ehResponsavelLocal, info.papelEtapaAtual)
+        ) {
           return reply.code(403).send({ message: "Você não pode recusar esta etapa da solicitação." });
         }
         if (
-          (papel === "GESTOR" || papel === "COORDENADOR DP") &&
+          (papel === "GESTOR" || papel === "COORDENADOR") &&
           !ehResponsavelLocal
         ) {
           return reply.code(403).send({ message: "Você não é responsável pela primeira etapa desta solicitação." });
@@ -824,131 +909,137 @@ export async function feriasRoutes(app: FastifyInstance) {
     },
   );
 
-  /* ── Fluxo de aprovação (configuração de exceções, ADMIN) ──────────────
-   * Tela "Fluxo de aprovação" (FluxoAprovacaoAdmin.tsx). A tabela
-   * `fluxo_aprovadores` é module-agnostic (ver 037_fluxo_aprovadores.sql),
-   * mas por enquanto só o módulo de Férias tem tela — por isso `modulo`
-   * fica fixo aqui, sem expor um admin genérico multi-módulo que ninguém
-   * pediu ainda. AVISO: esta configuração ainda não é lida pelo fluxo real
-   * de decisão (feriasFluxo.ts) — é só armazenamento + tela por enquanto. */
+  /* ── Configuração do fluxo (ADMIN) — quais papéis decidem cada etapa,
+   * por grupo de entidade. Tela "Fluxo de aprovação" (FluxoAprovacaoAdmin.tsx).
+   * PENDENTE (1ª etapa) é multiaprovação: PATCH soma um papel à exigência
+   * (idempotente), e a remoção de UM papel usa a rota com :papelId; nas
+   * demais (RH/Assistente, decisor único) PATCH substitui a exceção
+   * inteira. Em ambos os casos, DELETE sem :papelId reseta a etapa inteira
+   * pro padrão daquele grupo. Mesma convenção de /tabelas/modulos-visibilidade:
+   * exigirPapeis() sem argumentos = só ADMIN. */
 
-  const MODULO_FLUXO_FERIAS = "FERIAS";
+  const GRUPOS_ENTIDADE_ENUM = ["UNoB", "ANRA", "ACeAm", "Asur", "AAmaR", "MLa"];
+  const ETAPAS_FLUXO_ENUM = ["PENDENTE", "APROVADO_GESTOR", "APROVADO_RH"];
 
-  app.get<{ Reply: ApiListResponse<FluxoAprovador> }>(
-    "/ferias/fluxo-aprovadores",
+  app.get<{ Reply: ApiListResponse<FluxoPapelPorEtapa> }>(
+    "/ferias/fluxo-config",
     {
       onRequest: [app.authenticate, exigirPapeis()],
       schema: {
         tags: ["Férias — Fluxo de aprovação"],
-        summary: "Lista as exceções configuradas ao fluxo padrão de aprovação de férias",
+        summary: "Lista as exceções de papel decisor por grupo de entidade",
       },
     },
     async () => {
-      const fluxo = await listFluxoAprovadores(MODULO_FLUXO_FERIAS);
-      return { data: fluxo, total: fluxo.length };
-    },
-  );
-
-  app.post<{
-    Body: FluxoAprovadorInput;
-    Reply: ApiResponse<FluxoAprovador> | { message: string };
-  }>(
-    "/ferias/fluxo-aprovadores",
-    {
-      onRequest: [app.authenticate, exigirPapeis()],
-      schema: {
-        tags: ["Férias — Fluxo de aprovação"],
-        summary: "Cria uma exceção ao fluxo padrão de aprovação de férias",
-        body: {
-          type: "object",
-          required: ["etapa"],
-          properties: {
-            etapa: { type: "string", minLength: 1 },
-            grupo: { type: ["string", "null"] },
-            userId: { type: ["string", "null"] },
-            papelId: { type: ["string", "null"] },
-            setorIds: { type: ["array", "null"], items: { type: "string" } },
-          },
-          additionalProperties: false,
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        const fluxo = await criarFluxoAprovador(MODULO_FLUXO_FERIAS, request.body);
-        return reply.code(201).send({ data: fluxo });
-      } catch (error) {
-        if (error instanceof FluxoAprovadorInvalidoError) {
-          return reply.code(400).send({ message: error.message });
-        }
-        if ((error as { code?: string }).code === "23505") {
-          return reply
-            .code(409)
-            .send({ message: "Já existe uma exceção cadastrada para esse escopo nessa etapa." });
-        }
-        throw error;
-      }
+      const config = await listFluxoPapelPorEtapa();
+      return { data: config, total: config.length };
     },
   );
 
   app.patch<{
-    Params: { id: string };
-    Body: FluxoAprovadorInput;
-    Reply: ApiResponse<FluxoAprovador> | { message: string };
+    Params: { grupo: string; etapa: string };
+    Body: { papelId: string };
+    Reply: ApiResponse<FluxoPapelPorEtapa> | { message: string };
   }>(
-    "/ferias/fluxo-aprovadores/:id",
+    "/ferias/fluxo-config/:grupo/:etapa",
     {
       onRequest: [app.authenticate, exigirPapeis()],
       schema: {
         tags: ["Férias — Fluxo de aprovação"],
-        summary: "Atualiza uma exceção ao fluxo padrão de aprovação de férias",
+        summary: "Soma um papel à 1ª etapa, ou define o decisor único de RH/Assistente, para um grupo de entidade",
+        params: {
+          type: "object",
+          required: ["grupo", "etapa"],
+          properties: {
+            grupo: { type: "string", enum: GRUPOS_ENTIDADE_ENUM },
+            etapa: { type: "string", enum: ETAPAS_FLUXO_ENUM },
+          },
+        },
         body: {
           type: "object",
-          required: ["etapa"],
-          properties: {
-            etapa: { type: "string", minLength: 1 },
-            grupo: { type: ["string", "null"] },
-            userId: { type: ["string", "null"] },
-            papelId: { type: ["string", "null"] },
-            setorIds: { type: ["array", "null"], items: { type: "string" } },
-          },
+          required: ["papelId"],
+          properties: { papelId: { type: "string", minLength: 1 } },
           additionalProperties: false,
         },
       },
     },
     async (request, reply) => {
+      const { grupo, etapa } = request.params;
       try {
-        const fluxo = await atualizarFluxoAprovador(request.params.id, request.body);
-        if (!fluxo) {
-          return reply.code(404).send({ message: "Exceção não encontrada." });
+        const atualizado =
+          etapa === "PENDENTE"
+            ? await adicionarPapelEtapa1(grupo, request.body.papelId)
+            : await definirPapelEtapa(grupo, etapa as EtapaDecisorUnico, request.body.papelId);
+        if (!atualizado) {
+          return reply.code(404).send({ message: "Papel não encontrado." });
         }
-        return { data: fluxo };
-      } catch (error) {
-        if (error instanceof FluxoAprovadorInvalidoError) {
-          return reply.code(400).send({ message: error.message });
+        return { data: atualizado };
+      } catch (erro) {
+        if (erro instanceof PapelForaDoEscopoEtapa1Error) {
+          return reply.code(400).send({ message: erro.message });
         }
-        if ((error as { code?: string }).code === "23505") {
-          return reply
-            .code(409)
-            .send({ message: "Já existe uma exceção cadastrada para esse escopo nessa etapa." });
-        }
-        throw error;
+        throw erro;
       }
     },
   );
 
-  app.delete<{ Params: { id: string }; Reply: { message: string } | undefined }>(
-    "/ferias/fluxo-aprovadores/:id",
+  app.delete<{
+    Params: { grupo: string; etapa: string };
+    Reply: { message: string } | undefined;
+  }>(
+    "/ferias/fluxo-config/:grupo/:etapa",
     {
       onRequest: [app.authenticate, exigirPapeis()],
       schema: {
         tags: ["Férias — Fluxo de aprovação"],
-        summary: "Exclui uma exceção ao fluxo padrão de aprovação de férias",
+        summary: "Reseta a etapa inteira pro padrão daquele grupo (remove toda exceção cadastrada nela)",
+        params: {
+          type: "object",
+          required: ["grupo", "etapa"],
+          properties: {
+            grupo: { type: "string", enum: GRUPOS_ENTIDADE_ENUM },
+            etapa: { type: "string", enum: ETAPAS_FLUXO_ENUM },
+          },
+        },
       },
     },
     async (request, reply) => {
-      const excluido = await excluirFluxoAprovador(request.params.id);
-      if (!excluido) {
+      const removido = await removerPapelEtapa(
+        request.params.grupo,
+        request.params.etapa as EtapaFluxo,
+      );
+      if (!removido) {
+        return reply.code(404).send({ message: "Exceção não encontrada." });
+      }
+      return reply.code(204).send(undefined);
+    },
+  );
+
+  app.delete<{
+    Params: { grupo: string; etapa: string; papelId: string };
+    Reply: { message: string } | undefined;
+  }>(
+    "/ferias/fluxo-config/:grupo/:etapa/:papelId",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Férias — Fluxo de aprovação"],
+        summary: "Remove um papel específico da exigência da 1ª etapa, para um grupo de entidade",
+        params: {
+          type: "object",
+          required: ["grupo", "etapa", "papelId"],
+          properties: {
+            grupo: { type: "string", enum: GRUPOS_ENTIDADE_ENUM },
+            etapa: { type: "string", enum: ["PENDENTE"] },
+            papelId: { type: "string", minLength: 1 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { grupo, etapa, papelId } = request.params;
+      const removido = await removerPapelDaEtapa(grupo, etapa as EtapaFluxo, papelId);
+      if (!removido) {
         return reply.code(404).send({ message: "Exceção não encontrada." });
       }
       return reply.code(204).send(undefined);

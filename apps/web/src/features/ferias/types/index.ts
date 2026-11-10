@@ -1,3 +1,3 @@
 export * from './FeriasTypes'
 export * from './FeriadosTypes'
-export * from './FluxoAprovadorTypes'
+export * from './FluxoFeriasConfigTypes'

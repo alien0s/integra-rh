@@ -16,6 +16,11 @@ import {
 } from '@/lib/auth'
 import { limparCacheUsuarioLogado } from '@/features/auth/hooks/useUsuarioLogado'
 import { usuarioDoToken, type AuthUsuario } from '@/features/auth/lib/token'
+import { limparCacheUsuarios } from '@/features/usuarios/hooks/useUsuarios'
+import { usuariosService } from '@/features/usuarios/services'
+
+/** Heartbeat de presença: mesmo intervalo do polling silencioso de notificações. */
+const INTERVALO_PRESENCA_MS = 60_000
 
 interface AuthContextValue {
   /** Usuário logado (do JWT) ou null. */
@@ -47,6 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sair = useCallback(() => {
     clearToken()
     limparCacheUsuarioLogado()
+    limparCacheUsuarios()
     setTokenState(null)
   }, [])
 
@@ -58,6 +64,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [])
+
+  // Heartbeat de presença (ver UsuariosOnlineCard): ao autenticar, registra na
+  // hora + a cada 60s enquanto a aba está visível + ao voltar o foco — mesmo
+  // padrão do polling silencioso de notificações (useNotificacoes.ts).
+  useEffect(() => {
+    if (usuario === null) return
+
+    function pingSeVisivel() {
+      if (document.visibilityState === 'visible') void usuariosService.registrarPresenca()
+    }
+
+    pingSeVisivel()
+    const timer = setInterval(pingSeVisivel, INTERVALO_PRESENCA_MS)
+    document.addEventListener('visibilitychange', pingSeVisivel)
+
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', pingSeVisivel)
+    }
+  }, [usuario])
 
   const value = useMemo<AuthContextValue>(
     () => ({ usuario, isAuthenticated: usuario !== null, entrar, sair }),

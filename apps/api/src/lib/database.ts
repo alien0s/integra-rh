@@ -91,15 +91,16 @@ export function getDatabase(): ReturnType<typeof postgres> {
 }
 
 /**
- * Seta `app.user_id`/`app.papel` NA TRANSAÇÃO `tx` já aberta, via
+ * Seta `app.user_id`/`app.papel`/`app.setor` NA TRANSAÇÃO `tx` já aberta, via
  * `set_config(..., true)` (o `true` = local à transação, "SET LOCAL"
  * parametrizado — `SET LOCAL` puro não aceita bind parameter pro valor). As
- * policies de RLS leem esses dois valores com
- * `current_setting('app.user_id'/'app.papel', true)`.
+ * policies de RLS leem esses valores com
+ * `current_setting('app.user_id'/'app.papel'/'app.setor', true)`.
  *
  * `papelCodigo` undefined (auth desativada / modo dev) vira 'ADMIN' pra RLS
  * — mesma convenção já usada em `exigirPapeis`/`bloquearColaborador`
- * (`plugins/auth.ts`): "papel undefined também passa".
+ * (`plugins/auth.ts`): "papel undefined também passa". `setor` undefined
+ * vira string vazia (não combina com nenhum setor em comparações de policy).
  *
  * Uso direto (em vez de `rodaComoUsuario`) só quando o código já abre a
  * PRÓPRIA transação via `sql.begin()` — ex.: `criarVrMes`/`editarVrMes`/
@@ -113,10 +114,11 @@ export function getDatabase(): ReturnType<typeof postgres> {
  */
 export async function setarIdentidadeNaTransacao(
   tx: TransactionSql,
-  usuario: { id: string; papelCodigo?: string },
+  usuario: { id: string; papelCodigo?: string; setor?: string },
 ): Promise<void> {
   await tx`SELECT set_config('app.user_id', ${usuario.id}, true)`;
   await tx`SELECT set_config('app.papel', ${usuario.papelCodigo ?? 'ADMIN'}, true)`;
+  await tx`SELECT set_config('app.setor', ${usuario.setor ?? ''}, true)`;
 }
 
 /**
@@ -137,7 +139,7 @@ export async function setarIdentidadeNaTransacao(
  * callbacks NUNCA rodam — o que seria avisado não chegou a existir de verdade.
  */
 export async function rodaComoUsuario<T>(
-  usuario: { id: string; papelCodigo?: string },
+  usuario: { id: string; papelCodigo?: string; setor?: string },
   fn: () => Promise<T>,
 ): Promise<T> {
   const sql = getDatabase();

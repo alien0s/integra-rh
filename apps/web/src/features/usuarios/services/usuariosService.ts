@@ -1,10 +1,13 @@
 import { getToken } from '@/lib/auth'
 import type {
+  AdicionarUsuarioSetorInput,
   AtividadeUsuario,
   AtualizarUsuarioInput,
   CriarUsuarioInput,
   OpcaoSelecao,
+  PresencaResumo,
   Usuario,
+  UsuarioSetorVinculo,
 } from '@/features/usuarios/types'
 
 /** Resumo devolvido pela importação de usuários (CSV/Excel). */
@@ -286,5 +289,81 @@ export const usuariosService = {
 
     const json = (await response.json()) as ApiResponse<Usuario>
     return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
+  },
+
+  /** Resumo de presença: online agora, últimos a sair e quem entrou hoje. */
+  async getPresencaResumo(): Promise<PresencaResumo> {
+    const response = await fetch(`${API_URL}/usuarios/online`, {
+      headers: authHeaders(),
+    })
+
+    if (!response.ok) {
+      throw new Error('Falha ao buscar resumo de presença')
+    }
+
+    const json = (await response.json()) as ApiResponse<PresencaResumo>
+    return {
+      ...json.data,
+      online: json.data.online.map((u) => ({ ...u, fotoUrl: resolverFotoUrl(u.fotoUrl) })),
+      ultimosOnline: json.data.ultimosOnline.map((u) => ({
+        ...u,
+        fotoUrl: resolverFotoUrl(u.fotoUrl),
+      })),
+    }
+  },
+
+  /** Heartbeat de presença — chamado periodicamente enquanto a sessão está ativa. */
+  async registrarPresenca(): Promise<void> {
+    await fetch(`${API_URL}/usuarios/presenca`, {
+      method: 'POST',
+      headers: authHeaders(),
+    })
+  },
+
+  /** Lista os setores vinculados a um usuário (tabela user_setor). */
+  async getSetoresVinculados(usuarioId: string): Promise<UsuarioSetorVinculo[]> {
+    const response = await fetch(`${API_URL}/usuarios/${usuarioId}/setores`, {
+      headers: authHeaders(),
+    })
+
+    if (!response.ok) {
+      throw new Error('Falha ao buscar os setores do usuário')
+    }
+
+    const json = (await response.json()) as ApiListResponse<UsuarioSetorVinculo>
+    return json.data
+  },
+
+  /** Vincula um setor a mais a um usuário. */
+  async adicionarSetorVinculado(
+    usuarioId: string,
+    input: AdicionarUsuarioSetorInput,
+  ): Promise<UsuarioSetorVinculo> {
+    const response = await fetch(`${API_URL}/usuarios/${usuarioId}/setores`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(input),
+    })
+
+    if (!response.ok) {
+      const erro = (await response.json().catch(() => null)) as { message?: string } | null
+      throw new Error(erro?.message ?? 'Falha ao vincular o setor')
+    }
+
+    const json = (await response.json()) as ApiResponse<UsuarioSetorVinculo>
+    return json.data
+  },
+
+  /** Remove um vínculo de setor do usuário (recusado pela API se for o único). */
+  async removerSetorVinculado(usuarioId: string, vinculoId: string): Promise<void> {
+    const response = await fetch(`${API_URL}/usuarios/${usuarioId}/setores/${vinculoId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    })
+
+    if (!response.ok) {
+      const erro = (await response.json().catch(() => null)) as { message?: string } | null
+      throw new Error(erro?.message ?? 'Falha ao remover o vínculo de setor')
+    }
   },
 }

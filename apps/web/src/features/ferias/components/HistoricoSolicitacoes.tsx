@@ -187,12 +187,16 @@ export function HistoricoSolicitacoes({
         <CardHeader className="flex flex-row items-center justify-between pb-4">
           <CardTitle className="text-lg">Histórico de Solicitações</CardTitle>
         </CardHeader>
-        <CardContent className="p-0">
+        {/* @container: as colunas reagem à largura do CARD (que varia com o
+            layout da página), não à da tela. Card estreito → Ciclo e Tipo
+            descem pra linha de detalhe embaixo do período. */}
+        <CardContent className="@container p-0">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="h-11 px-6">Período</TableHead>
-                <TableHead className="h-11">Tipo</TableHead>
+                <TableHead className="hidden h-11 @2xl:table-cell">Ciclo</TableHead>
+                <TableHead className="hidden h-11 @2xl:table-cell">Tipo</TableHead>
                 <TableHead className="h-11">Status</TableHead>
                 <TableHead className="h-11 w-16 pr-6 text-right">Ações</TableHead>
               </TableRow>
@@ -201,16 +205,25 @@ export function HistoricoSolicitacoes({
               {solicitacoes.map((s) => (
                 <TableRow key={s.id} className="hover:bg-muted/50">
                   <TableCell className="px-6 py-3">
-                    <p className="font-medium leading-snug">{s.periodo}</p>
-                    <p className="text-xs text-muted-foreground">{s.detalhe}</p>
+                    <p className="whitespace-nowrap font-medium leading-snug">{s.periodo}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {s.detalhe}
+                      <span className="@2xl:hidden">
+                        {' · '}
+                        {s.tipo} · Ciclo {s.ciclo}
+                      </span>
+                    </p>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
+                  <TableCell className="hidden whitespace-nowrap text-sm text-muted-foreground @2xl:table-cell">
+                    {s.ciclo}
+                  </TableCell>
+                  <TableCell className="hidden whitespace-nowrap text-sm text-muted-foreground @2xl:table-cell">
                     {s.tipo}
                   </TableCell>
                   <TableCell>
                     <Badge
                       variant="outline"
-                      className={`rounded-lg px-2 py-1 text-xs font-medium shadow-none ${statusClassName[s.status]}`}
+                      className={`whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium shadow-none ${statusClassName[s.status]}`}
                     >
                       {statusLabel[s.status]}
                     </Badge>

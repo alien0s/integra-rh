@@ -1,14 +1,19 @@
 import { useMemo, useState } from 'react'
+import { isAfter, parseISO, startOfDay } from 'date-fns'
 import { CalendarRange, LayoutGrid } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import { usePreferenciaVisaoFerias } from '@/lib/preferencias'
+import {
+  usePreferenciaFiltroTipoFerias,
+  usePreferenciaVisaoFerias,
+  type TipoFiltroFerias,
+} from '@/lib/preferencias'
 import { useAuthUser } from '@/features/auth/hooks'
 import { useUsuarios } from '@/features/usuarios/hooks'
 import type { RegistrarFeriasManualInput } from '@/features/ferias/services'
-import type { SolicitacaoFerias } from '@/features/ferias/types'
+import type { SolicitacaoFerias, StatusSolicitacaoFerias } from '@/features/ferias/types'
 import { EquipeCalendarDialog } from './EquipeCalendarDialog'
 import { ExcecoesFeriasDialog } from './ExcecoesFeriasDialog'
 import { FluxoAprovacaoDialog } from './FluxoAprovacaoDialog'
@@ -26,6 +31,30 @@ const PAPEIS_QUE_PODEM_REGISTRAR_MANUAL = new Set(['ADMIN', 'RH', 'COORDENADOR D
 const PAPEIS_DP_RH = new Set(['ADMIN', 'RH', 'DP', 'COORDENADOR DP', 'ASSISTENTE'])
 /** Papéis que podem gerir as exceções de férias (fracionar/vender) — espelha a API. */
 const PAPEIS_EXCECOES = new Set(['ADMIN', 'DP', 'COORDENADOR DP'])
+/**
+ * Setor Recursos Humanos — quem for desse setor vê o painel de visão geral e
+ * todas as solicitações (inclusive canceladas), seja qual for o papel.
+ * Espelha `exigirVisaoGeralFerias` em apps/api/src/routes/ferias.routes.ts.
+ */
+const SETOR_RECURSOS_HUMANOS = 'Recursos Humanos'
+/**
+ * Setor Departamento Pessoal — colaborador (papel base) desse setor também
+ * vê tudo, só leitura (nunca aprova/recusa — ver podeAprovarGestor/
+ * podeAprovarRh/etc. em FeriasRequestCard.tsx, que exigem papel elevado).
+ */
+const SETOR_DEPARTAMENTO_PESSOAL = 'Departamento Pessoal'
+/**
+ * Status "resolvidos" — nada mais pendente de ação. Uma vez que o período já
+ * começou (ou já terminou), o card só ocupa espaço na Visão geral; some daqui
+ * pra frente. Status em fluxo (pendente, aguardando RH/Assistente, ajuste
+ * sugerido) ficam visíveis mesmo com a data passada — ainda precisam de uma
+ * decisão.
+ */
+const STATUS_RESOLVIDOS = new Set<StatusSolicitacaoFerias>([
+  'APROVADA',
+  'REJEITADA',
+  'CANCELADA',
+])
 
 // Estilo dos botões de modo de visualização (mesma referência da tela de Usuários).
 const viewButtonClassName =
@@ -40,6 +69,8 @@ interface FeriasOverviewProps {
   onAceitarAjuste?: (id: string) => Promise<unknown> | void
   onRejeitar?: (id: string, motivo: string) => void
   onCancelar?: (id: string, motivo?: string | null) => void
+  /** Exclusão definitiva — só exposta pro ADMIN (ver FeriasRequestCard.tsx). */
+  onExcluir?: (id: string) => Promise<unknown> | void
   onRegistrarManual?: (input: RegistrarFeriasManualInput) => Promise<void>
 }
 
@@ -56,29 +87,50 @@ export function FeriasOverview({
   onAceitarAjuste,
   onRejeitar,
   onCancelar,
+  onExcluir,
   onRegistrarManual,
 }: FeriasOverviewProps) {
   const [filtro, setFiltro] = useState<FiltroStatus>('TODOS')
   const [modo, setModo] = usePreferenciaVisaoFerias()
+  const [tiposFiltrados, setTiposFiltrados] = usePreferenciaFiltroTipoFerias()
   const usuarioLogado = useAuthUser()
   const { usuarios } = useUsuarios()
 
   const papel = usuarioLogado?.papelCodigo
+  const setor = usuarioLogado?.setor
   const ehGestor = papel === 'GESTOR'
-  const ehDpRh = Boolean(papel && PAPEIS_DP_RH.has(papel))
+  const ehSetorRh = setor === SETOR_RECURSOS_HUMANOS
+  const ehColaboradorSetorDp = papel === 'COLABORADOR' && setor === SETOR_DEPARTAMENTO_PESSOAL
+  // Vê o painel completo (cards do ciclo + mapa): papéis de gestão de
+  // férias, + qualquer um do setor Recursos Humanos, + colaborador comum do
+  // setor Departamento Pessoal (só leitura).
+  const ehDpRh = Boolean((papel && PAPEIS_DP_RH.has(papel)) || ehSetorRh || ehColaboradorSetorDp)
   const podeRegistrarManual = Boolean(papel && PAPEIS_QUE_PODEM_REGISTRAR_MANUAL.has(papel))
-  const podeGerirExcecoes = Boolean(papel && PAPEIS_EXCECOES.has(papel))
+  const podeGerirExcecoes = Boolean((papel && PAPEIS_EXCECOES.has(papel)) || ehSetorRh)
   const ehAdmin = papel === 'ADMIN'
 
   const filtradas = useMemo(() => {
-    // Coord. DP acompanha inclusive canceladas; demais papéis mantêm a visão operacional.
-    const visiveis = papel === 'COORDENADOR DP'
+    const hoje = startOfDay(new Date())
+    // Quem vê tudo (inclusive canceladas): Coord. DP, + setor Recursos
+    // Humanos, + colaborador do setor Departamento Pessoal — demais papéis
+    // mantêm a visão operacional (sem canceladas).
+    const veTudo = papel === 'COORDENADOR DP' || ehSetorRh || ehColaboradorSetorDp
+    const visiveis = veTudo
       ? solicitacoes
       : solicitacoes.filter((s) => s.status !== 'CANCELADA')
-    return filtro === 'TODOS'
-      ? visiveis
-      : visiveis.filter((s) => s.status === filtro)
-  }, [solicitacoes, filtro, papel])
+    // Resolvidas (aprovada/rejeitada/cancelada) com período já iniciado ou
+    // encerrado não precisam mais aparecer — só o que ainda está por vir.
+    const semResolvidasNoPassado = visiveis.filter(
+      (s) => !STATUS_RESOLVIDOS.has(s.status) || isAfter(parseISO(s.inicio), hoje),
+    )
+    const porTipo = semResolvidasNoPassado.filter((s) => tiposFiltrados.includes(s.tipo))
+    return filtro === 'TODOS' ? porTipo : porTipo.filter((s) => s.status === filtro)
+  }, [solicitacoes, filtro, papel, ehSetorRh, ehColaboradorSetorDp, tiposFiltrados])
+
+  /** Seleção única — marcar um tipo desmarca o outro. */
+  function handleTipoToggle(tipo: TipoFiltroFerias) {
+    setTiposFiltrados([tipo])
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -122,6 +174,31 @@ export function FeriasOverview({
               <Button
                 variant="ghost"
                 size="sm"
+                className={
+                  tiposFiltrados.includes('FERIAS') ? activeViewButtonClassName : viewButtonClassName
+                }
+                aria-pressed={tiposFiltrados.includes('FERIAS')}
+                onClick={() => handleTipoToggle('FERIAS')}
+              >
+                Férias
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className={
+                  tiposFiltrados.includes('FOLGA') ? activeViewButtonClassName : viewButtonClassName
+                }
+                aria-pressed={tiposFiltrados.includes('FOLGA')}
+                onClick={() => handleTipoToggle('FOLGA')}
+              >
+                Folga
+              </Button>
+
+              <div className="mx-1 h-5 w-px bg-border" />
+
+              <Button
+                variant="ghost"
+                size="sm"
                 className={modo === 'cards' ? activeViewButtonClassName : viewButtonClassName}
                 aria-pressed={modo === 'cards'}
                 onClick={() => setModo('cards')}
@@ -156,6 +233,7 @@ export function FeriasOverview({
             onAceitarAjuste={onAceitarAjuste}
             onRejeitar={onRejeitar}
             onCancelar={onCancelar}
+            onExcluir={onExcluir}
           />
         )}
       </div>

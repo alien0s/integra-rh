@@ -13,4 +13,5 @@ export type {
   PapelInput,
   PapelForm,
   ModuloVisibilidade,
+  ModuloVisibilidadeSetor,
 } from './Tabelas'

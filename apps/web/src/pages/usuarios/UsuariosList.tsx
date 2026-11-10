@@ -5,6 +5,7 @@ import { AppLayout } from '@/features/app/components/AppLayout'
 import {
   EditarUsuarioModal,
   UsuariosGrid,
+  UsuariosOnlineCard,
   UsuariosTable,
   UsuariosTableActions,
   UsuariosTableSkeleton,
@@ -95,6 +96,7 @@ export function UsuariosList() {
       fillHeight
     >
       <div className="flex h-full min-h-0 flex-col gap-4">
+        <UsuariosOnlineCard />
         <UsuariosTableActions
           search={search}
           visibleColumns={visibleColumns}

@@ -385,6 +385,91 @@ export async function buscarUltimaFeriasEsocial(
   };
 }
 
+/**
+ * Uma férias AGENDADA (ainda não realizada) no APS, vinda do pagamento de
+ * férias previsto (TEMP_Payment), não do eSocial — diferente de
+ * FeriasEsocialLegado: isso é um lançamento de folha (pode mudar até lá), não
+ * um evento regulatório já transmitido. Ver sincronizarFeriasAgendadaLegado
+ * em lib/ferias.ts: vira ferias_solicitacoes (APROVADO), dedupada por
+ * `idPagamento` (ferias_solicitacoes.legado_pagamento_id).
+ */
+export interface FeriasAgendadaLegado {
+  /** tp.id_payment — chave de dedup/retificação (legado_pagamento_id). */
+  idPagamento: number;
+  dataInicio: string; // ISO "YYYY-MM-DD"
+  dataFim: string; // ISO "YYYY-MM-DD"
+  diasGozo: number;
+  diasAbono: number;
+  dataPagamento: string | null; // ISO "YYYY-MM-DD"
+}
+
+/**
+ * Busca férias já agendadas (futuras) no APS, por CPF — fonte é o pagamento
+ * de férias previsto (dbo.TEMP_Payment, id_type_payment 98628), não o eSocial
+ * (que só confirma a folga depois de encerrada). Somente leitura.
+ */
+export async function buscarFeriasAgendadasLegado(
+  cpf: string,
+): Promise<FeriasAgendadaLegado[]> {
+  const { mssql: config } = getApiConfig();
+  if (!config.enabled || !cpf) return [];
+
+  const pool = await getMssql();
+
+  // CPF → matrícula (enrollment_code), pra filtrar o pagamento pela pessoa.
+  // Uma mesma pessoa pode ter vários vínculos (entidades/históricos) no
+  // legado — filtra pelas entidades da ACEAM (igual a QUERY_EMPLOYEE e
+  // buscarQualificacoesLegado) e prioriza o vínculo ATIVO (id_status 128,
+  // ver dbo.Status), senão TOP 1 pode pegar um vínculo antigo/encerrado.
+  const empRes = await pool
+    .request()
+    .input("cpf", mssql.VarChar, cpf)
+    .query<{ matricula: string }>(
+      `SELECT TOP 1 v_employee.enrollment_code AS matricula
+       FROM v_employee
+       WHERE v_employee.code_national = @cpf
+         AND v_employee.entity_code IN (${ENTITY_CODES.join(",")})
+       ORDER BY CASE WHEN v_employee.id_status = 128 THEN 0 ELSE 1 END`,
+    );
+  const matricula = empRes.recordset[0]?.matricula?.trim();
+  if (!matricula) return [];
+
+  const res = await pool
+    .request()
+    .input("matricula", mssql.VarChar, matricula)
+    .query<{
+      id_payment: number;
+      ferias_inicio: Date | string;
+      ferias_fim: Date | string;
+      dias_gozo: number;
+      dias_abono: number | null;
+      data_pagamento: Date | string | null;
+    }>(
+      `SELECT
+          tp.id_payment                                       AS id_payment,
+          CAST(tp.datetime_2 AS date)                         AS ferias_inicio,
+          CAST(DATEADD(DAY, tp.int_1 - 1, tp.datetime_2) AS date) AS ferias_fim,
+          tp.int_1                                            AS dias_gozo,
+          ISNULL(tp.int_0, 0)                                 AS dias_abono,
+          CAST(tp.datetime_0 AS date)                         AS data_pagamento
+       FROM dbo.TEMP_Payment tp WITH (NOLOCK)
+       JOIN dbo.Enrollment e    WITH (NOLOCK) ON e.id_enrollment = tp.id_enrollment
+       WHERE tp.id_type_payment = 98628
+         AND e.code = @matricula
+         AND tp.datetime_2 >= CAST(GETDATE() AS date)
+       ORDER BY tp.datetime_2`,
+    );
+
+  return res.recordset.map((r) => ({
+    idPagamento: r.id_payment,
+    dataInicio: paraDataISO(r.ferias_inicio)!,
+    dataFim: paraDataISO(r.ferias_fim)!,
+    diasGozo: r.dias_gozo,
+    diasAbono: r.dias_abono ?? 0,
+    dataPagamento: paraDataISO(r.data_pagamento),
+  }));
+}
+
 /** Um curso/formação (catálogo CURSO, entidade virtual 98664) do legado. */
 export interface CursoLegado {
   /** T2_pk — id do curso no catálogo CURSO (98664). Chave de dedup/origem. */

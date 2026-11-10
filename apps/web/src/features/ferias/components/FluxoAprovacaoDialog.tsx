@@ -13,10 +13,11 @@ import {
 import { FluxoAprovacaoAdmin } from './FluxoAprovacaoAdmin'
 
 /**
- * Diálogo ADMIN com a tela de configuração do fluxo de aprovação de férias
- * (exceções por grupo de entidade). Os dados só são buscados quando o
- * diálogo é aberto (o `<Dialog>` desmonta o conteúdo enquanto fechado) —
- * mesmo padrão de ExcecoesFeriasDialog.tsx.
+ * Diálogo ADMIN com a tela do fluxo de aprovação de férias. Todas as etapas
+ * são configuráveis DE VERDADE, por grupo de entidade (tabela
+ * fluxo_papel_por_etapa): a 1ª etapa (gerente e/ou coordenador de cada setor
+ * vinculado) tem os papéis exigidos editáveis; as etapas de RH e Tesoureiro
+ * Assistente têm o decisor único editável — ver FluxoAprovacaoAdmin.tsx.
  */
 export function FluxoAprovacaoDialog() {
   const [aberto, setAberto] = useState(false)
@@ -29,12 +30,11 @@ export function FluxoAprovacaoDialog() {
           Fluxo de aprovação
         </Button>
       </DialogTrigger>
-      <DialogContent className="flex max-h-[85vh] w-[calc(100%-2rem)] flex-col sm:max-w-7xl">
+      <DialogContent className="flex max-h-[85vh] w-[calc(100%-2rem)] flex-col sm:max-w-5xl">
         <DialogHeader>
           <DialogTitle>Fluxo de aprovação</DialogTitle>
           <DialogDescription>
-            Configure exceções ao fluxo padrão de aprovação de férias por grupo de entidade
-            (ex.: secretárias que respondem por mais de um setor).
+            Configure quem decide cada etapa da aprovação de férias.
           </DialogDescription>
         </DialogHeader>
 

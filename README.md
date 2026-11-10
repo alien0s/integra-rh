@@ -10,13 +10,18 @@ Monorepo ERP com React, Vite, shadcn base, Fastify, Turborepo e pnpm workspaces.
 - `packages/shared-ui`: componentes React compartilhados.
 - `packages/rh-core`: regras e utilitarios de RH.
 
-## Comandos
+## Comandos e Build
 
 ```bash
 pnpm install
 pnpm dev
 
+pnpm --filter @erp/api dev
+pnpm --filter @erp/web dev
 
+
+
+## build
 cd /home/inovacao/integra-rh
 pnpm build          # builda api + web juntos
 

@@ -31,8 +31,11 @@ import {
 import {
   definirLiberadoAntecipado,
   definirVisibilidade,
+  definirVisibilidadeSetor,
   listModulosVisibilidade,
+  listModulosVisibilidadeSetor,
   type ModuloVisibilidadeOverride,
+  type ModuloVisibilidadeSetorOverride,
 } from "../lib/modulosVisibilidade.js";
 import { bloquearColaborador, exigirPapeis } from "../plugins/auth.js";
 import type { ApiListResponse, ApiResponse } from "../types/api.js";
@@ -605,6 +608,60 @@ export async function tabelasRoutes(app: FastifyInstance) {
       );
       if (!atualizado) {
         return reply.code(404).send({ message: "Papel não encontrado" });
+      }
+      return { data: atualizado };
+    },
+  );
+
+  /* ── Visibilidade de módulos (sidebar + rota) por SETOR ────────────────
+   * Combinada com a de papel acima por E lógico (ver calcularModulosRestritos
+   * em auth.routes.ts). Mesma convenção de acesso: leitura também ADMIN-only. */
+
+  app.get<{ Reply: ApiListResponse<ModuloVisibilidadeSetorOverride> }>(
+    "/tabelas/modulos-visibilidade-setor",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Tabelas — Visibilidade de módulos"],
+        summary: "Lista as exceções de visibilidade de módulo por setor",
+      },
+    },
+    async () => {
+      const excecoes = await listModulosVisibilidadeSetor();
+      return { data: excecoes, total: excecoes.length };
+    },
+  );
+
+  app.patch<{
+    Params: { moduloCodigo: string; setorId: string };
+    Body: { visivel: boolean };
+    Reply: ApiResponse<ModuloVisibilidadeSetorOverride> | { message: string };
+  }>(
+    "/tabelas/modulos-visibilidade-setor/:moduloCodigo/:setorId",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Tabelas — Visibilidade de módulos"],
+        summary: "Define se um setor vê/acessa um módulo",
+        body: {
+          type: "object",
+          required: ["visivel"],
+          properties: {
+            visivel: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      const { moduloCodigo, setorId } = request.params;
+      const atualizado = await definirVisibilidadeSetor(
+        moduloCodigo,
+        setorId,
+        request.body.visivel,
+      );
+      if (!atualizado) {
+        return reply.code(404).send({ message: "Setor não encontrado" });
       }
       return { data: atualizado };
     },

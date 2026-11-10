@@ -138,3 +138,83 @@ export async function listModulosBetaLiberadosPorPapel(papelCodigo: string): Pro
   `;
   return linhas.map((l) => l.moduloCodigo);
 }
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * Visibilidade de módulos por SETOR (modulos_visibilidade_setor, ver
+ * 049_modulos_visibilidade_setor.sql) — mesma semântica esparsa da matriz por
+ * papel acima, combinada com ela por E lógico (ver calcularModulosRestritos
+ * em auth.routes.ts: um módulo só é visível se o papel permitir E nenhum dos
+ * setores do usuário negar).
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** Uma exceção de visibilidade (módulo × setor), já com o setor resolvido. */
+export interface ModuloVisibilidadeSetorOverride {
+  moduloCodigo: string;
+  setorId: string;
+  setorNome: string;
+  visivel: boolean;
+}
+
+const SELECT_OVERRIDE_SETOR = (sql: ReturnType<typeof postgres>) => sql`
+  SELECT
+    mvs.modulo_codigo AS "moduloCodigo",
+    mvs.setor_id      AS "setorId",
+    s.nome            AS "setorNome",
+    mvs.visivel
+  FROM modulos_visibilidade_setor mvs
+  JOIN setor s ON s.id = mvs.setor_id
+`;
+
+/** Lista todas as exceções por setor cadastradas (matriz completa da tela admin). */
+export async function listModulosVisibilidadeSetor(): Promise<ModuloVisibilidadeSetorOverride[]> {
+  const sql = getDatabase();
+  return sql<ModuloVisibilidadeSetorOverride[]>`
+    ${SELECT_OVERRIDE_SETOR(sql)} ORDER BY mvs.modulo_codigo, s.nome
+  `;
+}
+
+/**
+ * Define a visibilidade de um módulo para um setor (upsert). Retorna null se
+ * `setorId` não existir (FK 23503 — a rota trata como 404).
+ */
+export async function definirVisibilidadeSetor(
+  moduloCodigo: string,
+  setorId: string,
+  visivel: boolean,
+): Promise<ModuloVisibilidadeSetorOverride | null> {
+  const sql = getDatabase();
+
+  const [setor] = await sql<{ id: string }[]>`
+    SELECT id FROM setor WHERE id = ${setorId} LIMIT 1
+  `;
+  if (!setor) return null;
+
+  await sql`
+    INSERT INTO modulos_visibilidade_setor (modulo_codigo, setor_id, visivel)
+    VALUES (${moduloCodigo}, ${setorId}, ${visivel})
+    ON CONFLICT (modulo_codigo, setor_id) DO UPDATE SET visivel = EXCLUDED.visivel
+  `;
+
+  const [atualizado] = await sql<ModuloVisibilidadeSetorOverride[]>`
+    ${SELECT_OVERRIDE_SETOR(sql)} WHERE mvs.modulo_codigo = ${moduloCodigo} AND mvs.setor_id = ${setorId}
+  `;
+  return atualizado;
+}
+
+/**
+ * Códigos de módulo NEGADOS (visivel = FALSE) pra algum dos setores
+ * informados — usado no login pra gravar `modulosRestritos` no token (ver
+ * calcularModulosRestritos em auth.routes.ts). Basta UM dos setores do
+ * usuário negar pra entrar na lista (E lógico com a visibilidade por papel:
+ * qualquer restrição, de papel ou de setor, esconde o módulo).
+ */
+export async function listModulosRestritosPorSetores(setorIds: string[]): Promise<string[]> {
+  if (setorIds.length === 0) return [];
+  const sql = getDatabase();
+  const linhas = await sql<{ moduloCodigo: string }[]>`
+    SELECT DISTINCT mvs.modulo_codigo AS "moduloCodigo"
+    FROM modulos_visibilidade_setor mvs
+    WHERE mvs.setor_id = ANY(${setorIds}) AND mvs.visivel = FALSE
+  `;
+  return linhas.map((l) => l.moduloCodigo);
+}

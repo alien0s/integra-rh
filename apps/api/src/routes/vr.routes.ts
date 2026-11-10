@@ -56,11 +56,13 @@ import {
 import { rodaComoUsuario } from "../lib/database.js";
 import type { ApiListResponse, ApiResponse } from "../types/api.js";
 
-/**
- * Quem pode tocar no VR (qualquer rota): MESMO conjunto das policies de RLS das
- * tabelas do VR (migration 010) — o banco só libera as linhas pra esses papéis
- * (`app.papel`). Se mudar aqui, mude lá também.
- */
+  /**
+    * Quem pode tocar no VR (qualquer rota): MESMA regra das policies de RLS das
+    * tabelas do VR (migration 048) — o banco só libera as linhas se o papel
+    * (`app.papel`) for ADMIN, ASSISTENTE ou TESOUREIRO, ou se o setor
+    * (`app.setor`) for "Recursos Humanos". Se mudar aqui, mude lá também.
+    */
+   
 const PAPEIS_LIBERADOS_VR = new Set(["ADMIN", "ASSISTENTE", "TESOUREIRO"]);
 const SETOR_RH = "Recursos Humanos";
 

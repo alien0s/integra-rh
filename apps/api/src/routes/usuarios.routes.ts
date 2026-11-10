@@ -9,18 +9,30 @@ import {
   excluirUsuario,
   getUsuarioAvatarKey,
   getUsuarioPorId,
+  getPresencaResumo,
   listAniversariantesDoMes,
   listFuncoes,
   listSetores,
   listUsuarios,
   mascararCamposSensiveis,
+  registrarPresenca,
   UsuarioJaExisteError,
   type AniversarianteDTO,
   type AtualizarUsuarioInput,
   type CriarUsuarioInput,
   type OpcaoSelecao,
+  type PresencaResumoDTO,
   type UsuarioDetalhado,
 } from "../lib/usuarios.js";
+import {
+  adicionarUsuarioSetor,
+  atualizarUsuarioSetor,
+  listUsuarioSetores,
+  removerUsuarioSetor,
+  UsuarioSetorInvalidoError,
+  type UsuarioSetor,
+  type UsuarioSetorInput,
+} from "../lib/usuarioSetores.js";
 import { getObjectStream } from "../lib/storage.js";
 import { listAtividadesUsuario, type AtividadeUsuarioDTO } from "../lib/notificacoes.js";
 import {
@@ -104,6 +116,46 @@ export async function usuariosRoutes(app: FastifyInstance) {
     async () => {
       const aniversariantes = await listAniversariantesDoMes();
       return { data: aniversariantes, total: aniversariantes.length };
+    },
+  );
+
+  /**
+   * GET /usuarios/online
+   * Resumo de presença: quem está "online" agora (heartbeat via
+   * POST /usuarios/presenca nos últimos 5 minutos — ver
+   * JANELA_ONLINE_MINUTOS em lib/usuarios.ts), os últimos a sair dessa
+   * janela, e quantos ativos entraram hoje. Mesmo gate de GET /usuarios, já
+   * que só alimenta o card dessa tela.
+   */
+  app.get<{ Reply: ApiResponse<PresencaResumoDTO> }>(
+    "/usuarios/online",
+    {
+      onRequest: [app.authenticate, bloquearColaborador],
+      schema: { tags: ["Usuários"], summary: "Resumo de presença (online agora, últimos, hoje)" },
+    },
+    async () => {
+      return { data: await getPresencaResumo() };
+    },
+  );
+
+  /**
+   * POST /usuarios/presenca
+   * Heartbeat de presença — qualquer usuário autenticado pode chamar (sem
+   * `bloquearColaborador`: presença não é um dado sensível de outra pessoa,
+   * é a própria atividade de quem chama). O front dispara isso periodicamente
+   * enquanto a aba está visível (ver useAuth/AuthContext no front).
+   */
+  app.post<{ Reply: undefined }>(
+    "/usuarios/presenca",
+    {
+      onRequest: [app.authenticate],
+      schema: { tags: ["Usuários"], summary: "Registra heartbeat de presença" },
+    },
+    async (request, reply) => {
+      return rodaComoUsuario(request.user, async () => {
+        await registrarPresenca(request.user.id);
+        return reply.code(204).send(undefined);
+      });
     },
   );
 
@@ -506,6 +558,140 @@ export async function usuariosRoutes(app: FastifyInstance) {
           throw error;
         }
       });
+    },
+  );
+
+  /* ── Setores do usuário (user_setor, N:N) ───────────────────────────────
+   * Fase 1 da remoção de users.setor_id (migration 040) — pessoas que
+   * respondem por mais de um setor. users.setor_id continua existindo e
+   * sendo o que a aprovação/chefia leem hoje; isto aqui só gerencia os
+   * vínculos extras. ADMIN-only, mesma convenção do PATCH /usuarios/:id
+   * (setor_id também só é editável por ADMIN). */
+
+  app.get<{
+    Params: { usuarioId: string };
+    Reply: ApiListResponse<UsuarioSetor>;
+  }>(
+    "/usuarios/:usuarioId/setores",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Usuários"],
+        summary: "Lista os setores vinculados a um usuário",
+      },
+    },
+    async (request) => {
+      const setores = await listUsuarioSetores(request.params.usuarioId);
+      return { data: setores, total: setores.length };
+    },
+  );
+
+  app.post<{
+    Params: { usuarioId: string };
+    Body: UsuarioSetorInput;
+    Reply: ApiResponse<UsuarioSetor> | { message: string };
+  }>(
+    "/usuarios/:usuarioId/setores",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Usuários"],
+        summary: "Vincula um setor a mais a um usuário",
+        body: {
+          type: "object",
+          required: ["setorId"],
+          properties: {
+            setorId: { type: "string", minLength: 1 },
+            principal: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const vinculo = await adicionarUsuarioSetor(
+          request.params.usuarioId,
+          request.body,
+          request.user,
+        );
+        return reply.code(201).send({ data: vinculo });
+      } catch (error) {
+        if ((error as { code?: string }).code === "23503") {
+          return reply.code(404).send({ message: "Usuário ou setor não encontrado." });
+        }
+        if ((error as { code?: string }).code === "23505") {
+          return reply.code(409).send({ message: "Usuário já está vinculado a este setor." });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.patch<{
+    Params: { usuarioId: string; id: string };
+    Body: { principal: boolean };
+    Reply: ApiResponse<UsuarioSetor> | { message: string };
+  }>(
+    "/usuarios/:usuarioId/setores/:id",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Usuários"],
+        summary: "Troca qual setor é o principal do usuário",
+        body: {
+          type: "object",
+          required: ["principal"],
+          properties: { principal: { type: "boolean" } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const vinculo = await atualizarUsuarioSetor(
+          request.params.id,
+          request.body.principal,
+          request.user,
+        );
+        if (!vinculo) {
+          return reply.code(404).send({ message: "Vínculo não encontrado." });
+        }
+        return { data: vinculo };
+      } catch (error) {
+        if (error instanceof UsuarioSetorInvalidoError) {
+          return reply.code(400).send({ message: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.delete<{
+    Params: { usuarioId: string; id: string };
+    Reply: { message: string } | undefined;
+  }>(
+    "/usuarios/:usuarioId/setores/:id",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Usuários"],
+        summary: "Remove um vínculo de setor do usuário",
+      },
+    },
+    async (request, reply) => {
+      try {
+        const removido = await removerUsuarioSetor(request.params.id, request.user);
+        if (!removido) {
+          return reply.code(404).send({ message: "Vínculo não encontrado." });
+        }
+        return reply.code(204).send(undefined);
+      } catch (error) {
+        if (error instanceof UsuarioSetorInvalidoError) {
+          return reply.code(400).send({ message: error.message });
+        }
+        throw error;
+      }
     },
   );
 

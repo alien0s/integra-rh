@@ -5,6 +5,7 @@ import type {
   Funcao,
   FuncaoInput,
   ModuloVisibilidade,
+  ModuloVisibilidadeSetor,
   Papel,
   PapelInput,
   Setor,
@@ -150,6 +151,40 @@ async function definirLiberadoAntecipadoModulo(
   return json.data
 }
 
+/**
+ * Visibilidade de módulos (sidebar + rota) por setor — mesmo formato da
+ * visibilidade por papel acima, mas sem liberação antecipada (beta): essa
+ * dimensão só existe hoje por papel.
+ */
+async function getModulosVisibilidadeSetor(): Promise<ModuloVisibilidadeSetor[]> {
+  const response = await fetch(`${API_URL}/tabelas/modulos-visibilidade-setor`, {
+    headers: authHeaders(),
+  })
+  if (!response.ok)
+    return lancarErro(response, 'Falha ao buscar a visibilidade dos módulos por setor')
+  const json = (await response.json()) as ApiListResponse<ModuloVisibilidadeSetor>
+  return json.data
+}
+
+async function definirVisibilidadeModuloSetor(
+  moduloCodigo: string,
+  setorId: string,
+  visivel: boolean,
+): Promise<ModuloVisibilidadeSetor> {
+  const response = await fetch(
+    `${API_URL}/tabelas/modulos-visibilidade-setor/${moduloCodigo}/${setorId}`,
+    {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ visivel }),
+    },
+  )
+  if (!response.ok)
+    return lancarErro(response, 'Falha ao atualizar a visibilidade do módulo por setor')
+  const json = (await response.json()) as ApiResponse<ModuloVisibilidadeSetor>
+  return json.data
+}
+
 export const tabelasService = {
   getEntidades: entidadesCrud.listar,
   criarEntidade: entidadesCrud.criar,
@@ -174,4 +209,7 @@ export const tabelasService = {
   getModulosVisibilidade,
   definirVisibilidadeModulo,
   definirLiberadoAntecipadoModulo,
+
+  getModulosVisibilidadeSetor,
+  definirVisibilidadeModuloSetor,
 }

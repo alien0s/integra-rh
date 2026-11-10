@@ -157,12 +157,34 @@ async function definirPapelGerente(sql: postgres.TransactionSql, gestorId: strin
   }
 }
 
-/** Coordenador mantém seu papel; não promove usuários ao cadastrar a chefia. */
+/** Valida o coordenador (ativo, diferente do gerente); não atribui papel — ver definirPapelCoordenador. */
 async function validarCoordenador(sql: postgres.TransactionSql, managerId: string | null, gestorId: string | null): Promise<void> {
   if (!managerId) return;
   if (managerId === gestorId) throw new GerenteSetorInvalidoError('Coordenador e gerente devem ser pessoas diferentes, pois possuem papéis distintos.');
   const [usuario] = await sql`SELECT id FROM users WHERE id = ${managerId} AND is_active = TRUE FOR SHARE`;
   if (!usuario) throw new GerenteSetorInvalidoError('O coordenador selecionado não foi encontrado ou está inativo.');
+}
+
+/**
+ * Atribui o papel COORDENADOR a quem vira coordenador do setor (manager_id)
+ * — mesmo padrão de definirPapelGerente. Necessário pra multiaprovação de
+ * férias (feriasFluxo.ts) reconhecer essa pessoa como responsável: o papel
+ * COORDENADOR é dedicado a essa posição, distinto do papel amplo
+ * COORDENADOR DP (usado em VR/qualificações/feriados, não tocado aqui).
+ */
+async function definirPapelCoordenador(sql: postgres.TransactionSql, managerId: string): Promise<void> {
+  const [papel] = await sql<{ id: string }[]>`
+    SELECT id FROM roles WHERE codigo = 'COORDENADOR' FOR SHARE
+  `;
+  if (!papel) {
+    throw new GerenteSetorInvalidoError('O papel Coordenador não está cadastrado.');
+  }
+  const usuario = await sql`
+    UPDATE users SET role_id = ${papel.id} WHERE id = ${managerId}
+  `;
+  if (usuario.count === 0) {
+    throw new GerenteSetorInvalidoError('O usuário selecionado como coordenador não foi encontrado.');
+  }
 }
 
 export async function criarSetor(input: SetorInput, ator: Pick<AuthUser, 'id' | 'papelCodigo'>): Promise<Setor> {
@@ -171,6 +193,7 @@ export async function criarSetor(input: SetorInput, ator: Pick<AuthUser, 'id' | 
     await setarIdentidadeNaTransacao(tx, ator);
     await validarCoordenador(tx, input.managerId ?? null, input.gestorId ?? null);
     if (input.gestorId) await definirPapelGerente(tx, input.gestorId);
+    if (input.managerId) await definirPapelCoordenador(tx, input.managerId);
     const [created] = await tx<{ id: string }[]>`
       INSERT INTO setor (nome, gestor_id, manager_id)
       VALUES (${input.nome}, ${input.gestorId ?? null}, ${input.managerId ?? null})
@@ -199,6 +222,7 @@ export async function atualizarSetor(
     const managerId = input.managerId === undefined ? atual.managerId : input.managerId;
     await validarCoordenador(tx, managerId, gestorId);
     if (gestorId) await definirPapelGerente(tx, gestorId);
+    if (managerId) await definirPapelCoordenador(tx, managerId);
     await tx`
       UPDATE setor SET nome = ${input.nome}, gestor_id = ${gestorId}, manager_id = ${managerId}
       WHERE id = ${id}

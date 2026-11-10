@@ -1,5 +1,5 @@
 import { aposCommit, getDatabase } from "./database.js";
-import { responsavelPrimeiraEtapaSql } from "./feriasFluxo.js";
+import { responsaveisPrimeiraEtapaSql } from "./feriasFluxo.js";
 import { notificarClientes } from "./notificacoesStream.js";
 
 /**
@@ -137,6 +137,37 @@ export async function emitirParaPapeis(
   return inseridos.count;
 }
 
+/**
+ * Emite a mesma notificação para uma LISTA explícita de destinatários (ex.:
+ * gestor+coordenador de cada setor vinculado a um colaborador, na
+ * multiaprovação de férias — ver responsaveisPrimeiraEtapaSql) — mesmo
+ * padrão de `emitirParaPapeis`, mas por ids em vez de papel.
+ */
+export async function emitirParaUsuarios(
+  destinatarioIds: string[],
+  evento: NotificacaoEvento,
+): Promise<number> {
+  const sql = getDatabase();
+  if (destinatarioIds.length === 0) return 0;
+
+  const inseridos = await sql<{ destinatario_id: string }[]>`
+    INSERT INTO notificacoes (
+      destinatario_id, ator_id, tipo, acao, detalhe,
+      referencia_tabela, referencia_id, requer_acao
+    )
+    SELECT u.id, ${evento.atorId}, ${evento.tipo}, ${evento.acao},
+           ${evento.detalhe ?? null}, ${evento.referenciaTabela ?? null},
+           ${evento.referenciaId ?? null}, ${evento.requerAcao ?? false}
+    FROM users u
+    WHERE u.id = ANY(${destinatarioIds})
+      AND (${evento.atorId}::uuid IS NULL OR u.id <> ${evento.atorId})
+    RETURNING destinatario_id
+  `;
+  const destinatarios = inseridos.map((r) => r.destinatario_id);
+  aposCommit(() => notificarClientes(destinatarios));
+  return inseridos.count;
+}
+
 /* ── Listagem / leitura ────────────────────────────────────────────────── */
 
 /** Ícone do cartão no front (mesmos valores do componente). */
@@ -174,7 +205,7 @@ interface LinhaNotificacao {
   requer_acao: boolean;
   lida: boolean;
   created_at: Date | string;
-  primeira_etapa_responsavel_id: string | null;
+  primeira_etapa_responsaveis_ids: string[];
   ref_status: string | null; // status atual do recurso (ferias ou qualificações)
   tem_anexo: boolean;
   referencia_tabela: string | null;
@@ -271,7 +302,7 @@ export async function listNotificacoes(
 ): Promise<NotificacaoDTO[]> {
   const sql = getDatabase();
   const linhas = await sql<LinhaNotificacao[]>`
-    SELECT (SELECT ${responsavelPrimeiraEtapaSql(sql)} FROM users u WHERE u.id = fs.user_id) AS primeira_etapa_responsavel_id,
+    SELECT (SELECT ${responsaveisPrimeiraEtapaSql(sql)} FROM users u LEFT JOIN entities e ON e.id = u.entity_id WHERE u.id = fs.user_id) AS primeira_etapa_responsaveis_ids,
            n.id, n.tipo, n.acao, n.detalhe, n.requer_acao, n.lida, n.created_at,
            n.referencia_tabela, n.referencia_id,
            COALESCE(fs.status, qa.status, qc.status, qi.status) AS ref_status,
@@ -309,7 +340,7 @@ export async function listNotificacoes(
       linha.requer_acao &&
       acionavelPorEtapa(linha.tipo, linha.referencia_tabela, linha.ref_status) &&
       (linha.referencia_tabela !== "ferias_solicitacoes" || !linha.tipo.endsWith("_SOLICITADA") ||
-        linha.primeira_etapa_responsavel_id === destinatarioId);
+        linha.primeira_etapa_responsaveis_ids.includes(destinatarioId));
 
     return {
       id: linha.id,

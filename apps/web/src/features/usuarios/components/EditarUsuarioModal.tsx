@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AlertCircle, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -19,10 +20,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 
+import { usuariosService } from '@/features/usuarios/services'
 import type {
   AtualizarUsuarioInput,
   OpcaoSelecao,
   Usuario,
+  UsuarioSetorVinculo,
 } from '@/features/usuarios/types'
 import type { Papel } from '@/features/tabelas/types'
 import { mascararTelefone } from '@/lib/masks'
@@ -62,11 +65,11 @@ interface EditarUsuarioModalProps {
   onSalvar: (input: AtualizarUsuarioInput) => void
 }
 
-/** Estado do formulário de edição. */
+/** Estado do formulário de edição. Setores NÃO estão aqui: têm seu próprio
+ *  estado local (`setoresSelecionados`) — ver a seção "Setores" abaixo. */
 interface FormState {
   entidadeId: string
   telefone: string
-  setorId: string
   funcaoId: string
   papelCodigo: string
   estadoCivilCodigo: string
@@ -117,7 +120,6 @@ export function EditarUsuarioModal({
   const [form, setForm] = useState<FormState>({
     entidadeId: '',
     telefone: '',
-    setorId: '',
     funcaoId: '',
     papelCodigo: '',
     estadoCivilCodigo: '',
@@ -128,12 +130,11 @@ export function EditarUsuarioModal({
     () => ({
       entidadeId: usuario ? idPorNome(entidades, usuario.entidade ?? '') : '',
       telefone: usuario?.telefone ?? '',
-      setorId: usuario ? idPorNome(setores, usuario.setor) : '',
       funcaoId: usuario ? idPorNome(funcoes, usuario.funcao) : '',
       papelCodigo: usuario?.papelCodigo ?? '',
       estadoCivilCodigo: codigoEstadoCivilPorNome(usuario?.estadoCivil),
     }),
-    [usuario, entidades, setores, funcoes],
+    [usuario, entidades, funcoes],
   )
 
   // Sincroniza o form quando abre com um novo usuário/opções.
@@ -141,19 +142,116 @@ export function EditarUsuarioModal({
     setForm(initial)
   }, [initial])
 
-  const alterado =
-    form.entidadeId !== initial.entidadeId ||
-    form.telefone !== initial.telefone ||
-    form.setorId !== initial.setorId ||
-    form.funcaoId !== initial.funcaoId ||
-    form.papelCodigo !== initial.papelCodigo ||
-    form.estadoCivilCodigo !== initial.estadoCivilCodigo
+  /* ── Setores vinculados (user_setor, N:N) ───────────────────────────────
+   * Diferente dos demais campos, aqui mantemos a lista de vínculos originais
+   * (pra saber o id de cada um, necessário pra excluir) separada da lista
+   * "selecionada" (o que o form está propondo agora) — adicionar/remover
+   * aqui mexe só no estado local; nada é salvo até clicar em Salvar, que
+   * calcula a diferença e aplica (ver handleSalvar). Não existe mais a
+   * noção de setor "principal" nesta tela — é um detalhe de implementação
+   * que o backend resolve sozinho (ver lib/usuarioSetores.ts): adicionar
+   * nunca mexe no principal atual, e remover o principal promove outro
+   * vínculo existente automaticamente. */
+  const usuarioId = usuario?.id
+  const [vinculos, setVinculos] = useState<UsuarioSetorVinculo[]>([])
+  const [setoresSelecionados, setSetoresSelecionados] = useState<string[]>([])
+  const [carregandoSetores, setCarregandoSetores] = useState(false)
+  const [salvandoSetores, setSalvandoSetores] = useState(false)
+  const [novoSetorId, setNovoSetorId] = useState('')
+  const [erroSetor, setErroSetor] = useState<string | null>(null)
 
-  function handleSalvar() {
+  useEffect(() => {
+    setVinculos([])
+    setSetoresSelecionados([])
+    setNovoSetorId('')
+    setErroSetor(null)
+    if (!usuarioId || apenasContato) return
+
+    let cancelado = false
+    setCarregandoSetores(true)
+    usuariosService
+      .getSetoresVinculados(usuarioId)
+      .then((lista) => {
+        if (cancelado) return
+        setVinculos(lista)
+        setSetoresSelecionados(lista.map((vinculo) => vinculo.setorId))
+      })
+      .catch(() => {
+        if (!cancelado) setErroSetor('Não foi possível carregar os setores do usuário.')
+      })
+      .finally(() => {
+        if (!cancelado) setCarregandoSetores(false)
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [usuarioId, apenasContato])
+
+  /** Nome de um setor já vinculado (vinculos) ou só disponível (setores). */
+  function nomeDoSetor(setorId: string): string {
+    return (
+      vinculos.find((vinculo) => vinculo.setorId === setorId)?.setorNome ??
+      setores.find((setor) => setor.id === setorId)?.nome ??
+      '?'
+    )
+  }
+
+  function adicionarSetorLocal(setorId: string) {
+    setSetoresSelecionados((atual) => (atual.includes(setorId) ? atual : [...atual, setorId]))
+    setNovoSetorId('')
+  }
+
+  function removerSetorLocal(setorId: string) {
+    setSetoresSelecionados((atual) => atual.filter((id) => id !== setorId))
+  }
+
+  const setoresDisponiveis = setores.filter((setor) => !setoresSelecionados.includes(setor.id))
+  const setoresIniciais = vinculos.map((vinculo) => vinculo.setorId)
+  const setoresAlterados =
+    setoresSelecionados.length !== setoresIniciais.length ||
+    !setoresSelecionados.every((id) => setoresIniciais.includes(id))
+
+  async function handleSalvar() {
+    if (usuarioId && setoresAlterados) {
+      setErroSetor(null)
+      setSalvandoSetores(true)
+      try {
+        // Adiciona antes de remover: evita passar por "zero setores" no meio
+        // do caminho (a API recusa remover o último vínculo do usuário).
+        const paraAdicionar = setoresSelecionados.filter((id) => !setoresIniciais.includes(id))
+        const paraRemover = vinculos.filter((v) => !setoresSelecionados.includes(v.setorId))
+        for (const setorId of paraAdicionar) {
+          await usuariosService.adicionarSetorVinculado(usuarioId, { setorId })
+        }
+        for (const vinculo of paraRemover) {
+          await usuariosService.removerSetorVinculado(usuarioId, vinculo.id)
+        }
+      } catch (erro) {
+        setErroSetor(erro instanceof Error ? erro.message : 'Falha ao salvar os setores.')
+        setSalvandoSetores(false)
+        return
+      }
+      setSalvandoSetores(false)
+    }
+
+    // setorId do PATCH principal: o setor "de verdade" (users.setor_id) já
+    // foi mantido correto pela API acima (ela sincroniza sozinha qual vínculo
+    // é o principal) — aqui só reconsultamos pra não mandar um valor
+    // desatualizado quando o principal mudou como efeito da remoção acima.
+    let setorNomeAtual = usuario?.setor ?? ''
+    if (usuarioId && setoresAlterados) {
+      try {
+        setorNomeAtual = (await usuariosService.getUsuario(usuarioId)).setor
+      } catch {
+        // segue com o nome anterior — o vínculo em user_setor já está correto
+        // de qualquer forma, só o PATCH abaixo pode ficar com o setor antigo.
+      }
+    }
+
     onSalvar({
       entidadeId: form.entidadeId || null,
       telefone: form.telefone.trim() || null,
-      setorId: form.setorId || null,
+      setorId: idPorNome(setores, setorNomeAtual) || null,
       funcaoId: form.funcaoId || null,
       roleCodigo: form.papelCodigo || null,
       // Só o autoatendimento manda esse campo — no modo completo do ADMIN a
@@ -162,12 +260,20 @@ export function EditarUsuarioModal({
     })
   }
 
+  const alterado =
+    form.entidadeId !== initial.entidadeId ||
+    form.telefone !== initial.telefone ||
+    form.funcaoId !== initial.funcaoId ||
+    form.papelCodigo !== initial.papelCodigo ||
+    form.estadoCivilCodigo !== initial.estadoCivilCodigo ||
+    setoresAlterados
+
   return (
     <Dialog
       open={Boolean(usuario)}
       onOpenChange={(aberto) => !aberto && onClose()}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{apenasContato ? 'Editar meus dados' : 'Editar usuário'}</DialogTitle>
           <DialogDescription>
@@ -243,24 +349,53 @@ export function EditarUsuarioModal({
 
           {!apenasContato && (
             <div className="flex flex-col gap-2">
-              <Label>Setor</Label>
-              <Select
-                value={form.setorId}
-                onValueChange={(value) =>
-                  setForm((f) => ({ ...f, setorId: value }))
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecione o setor" />
-                </SelectTrigger>
-                <SelectContent>
-                  {setores.map((setor) => (
-                    <SelectItem key={setor.id} value={setor.id}>
-                      {setor.nome}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label>Setores</Label>
+              <div className="flex flex-col gap-2 rounded-md border p-3">
+                {carregandoSetores ? (
+                  <p className="text-sm text-muted-foreground">Carregando…</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {setoresSelecionados.map((setorId) => (
+                      <div
+                        key={setorId}
+                        className="flex items-center gap-1 rounded-md border bg-muted/40 py-1 pl-2.5 pr-1 text-sm"
+                      >
+                        <span>{nomeDoSetor(setorId)}</span>
+                        {setoresSelecionados.length > 1 && (
+                          <button
+                            type="button"
+                            title="Remover setor"
+                            onClick={() => removerSetorLocal(setorId)}
+                            className="rounded p-1 text-muted-foreground hover:text-destructive"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <Select value={novoSetorId} onValueChange={adicionarSetorLocal}>
+                  <SelectTrigger className="h-8 text-sm">
+                    <SelectValue placeholder="Adicionar setor…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {setoresDisponiveis.map((setor) => (
+                      <SelectItem key={setor.id} value={setor.id}>
+                        {setor.nome}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                {erroSetor && (
+                  <div className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    <AlertCircle className="size-4 shrink-0" />
+                    <span>{erroSetor}</span>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -312,15 +447,15 @@ export function EditarUsuarioModal({
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={isSaving}>
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={isSaving || salvandoSetores}>
             Cancelar
           </Button>
           <Button
             size="sm"
             onClick={handleSalvar}
-            disabled={!alterado || isSaving}
+            disabled={!alterado || isSaving || salvandoSetores}
           >
-            {isSaving ? 'Salvando…' : 'Salvar'}
+            {isSaving || salvandoSetores ? 'Salvando…' : 'Salvar'}
           </Button>
         </DialogFooter>
       </DialogContent>

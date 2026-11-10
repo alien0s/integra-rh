@@ -1,8 +1,8 @@
 import postgres from "postgres";
 
-import { responsavelPrimeiraEtapaSql, statusAposChefiaSql } from "./feriasFluxo.js";
+import { responsaveisPrimeiraEtapaSql, statusAposChefiaSql } from "./feriasFluxo.js";
 import { getDatabase } from "./database.js";
-import { buscarUltimaFeriasEsocial } from "./mssql.js";
+import { buscarFeriasAgendadasLegado, buscarUltimaFeriasEsocial } from "./mssql.js";
 
 /**
  * Módulo de Férias/Folga — leitura e escrita das solicitações (tabela
@@ -214,8 +214,14 @@ export interface SolicitacaoFeriasDTO {
   userId: string;
   /** Papel do solicitante (RH solicitante dispensa sua etapa de revisão). */
   solicitantePapel?: string;
-  /** Responsável efetivo da 1ª etapa, calculado a partir da chefia vigente. */
-  responsavelPrimeiraEtapaId?: string;
+  /** Responsáveis pela 1ª etapa (gestor+coordenador de cada setor vinculado). */
+  responsaveisPrimeiraEtapaIds: string[];
+  /** Nomes de quem já aprovou a 1ª etapa (pode ser parcial, enquanto PENDENTE). */
+  aprovadoresEtapa1Nomes: string[];
+  /** IDs de quem já aprovou a 1ª etapa — pra sumir os botões de quem já aprovou, mesmo com outros ainda pendentes. */
+  aprovadoresEtapa1Ids: string[];
+  /** Papel que decide a etapa atual (APROVADO_GESTOR/APROVADO_RH) — configurável por grupo; null nas demais etapas. */
+  papelEtapaAtual: string | null;
   /** Solicitante RH segue direto ao Assistente, sem registrar aprovação fictícia. */
   etapaRhDispensada: boolean;
   funcionarioNome: string;
@@ -232,6 +238,8 @@ export interface SolicitacaoFeriasDTO {
   diasRestantes: number;
   diasTotais: number;
   status: StatusFeriasFront;
+  /** Observação informada pelo colaborador ao solicitar. */
+  observacoes?: string;
   motivoRejeicao?: string;
   /** SOLICITACAO (pedido normal) ou REGISTRO_MANUAL (lançado pelo RH/Admin). */
   origem: OrigemFerias;
@@ -258,7 +266,13 @@ export interface MinhaSolicitacaoDTO {
   id: string;
   periodo: string;
   detalhe: string;
-  /** Rótulo de exibição (ex.: "Férias Regulares", "Folga"). */
+  /**
+   * Ciclo aquisitivo a que esse pedido pertence, já no ano do início
+   * escolhido (não o "ciclo vigente hoje") — ex.: "2025/2026". Existe pra
+   * tirar a confusão de qual ciclo cobre cada linha do histórico.
+   */
+  ciclo: string;
+  /** Rótulo de exibição (ex.: "Férias", "Folga"). */
   tipo: string;
   /** Tipo "cru" (FERIAS/FOLGA), pra checagens do front sem parsear `tipo`. */
   tipoBase: "FERIAS" | "FOLGA";
@@ -278,7 +292,17 @@ export interface MinhaSolicitacaoDTO {
 export interface FeriasResumoDTO {
   diasDisponiveis: number;
   diasAgendados: number;
+  /** Ciclo aquisitivo vigente, só o(s) ano(s) (ex.: "2025/2026"). */
   periodoAquisitivo: string;
+  /**
+   * Fim do período aquisitivo vigente (ISO, "YYYY-MM-DD") — o dia seguinte já
+   * pertence ao PRÓXIMO ciclo. `diasAgendados`/`diasDisponiveis` acima só
+   * refletem o ciclo vigente (ancorado em "hoje"); um pedido com início
+   * depois dessa data pertence ao próximo ciclo e não deve ser bloqueado por
+   * esse saldo (ver `temFeriasAprovadaNoCiclo` em NovaSolicitacaoForm.tsx, que
+   * usa este campo pra saber se a data escolhida já é do próximo ciclo).
+   */
+  cicloAquisitivoFim: string | null;
   /** Exceções liberadas pelo RH pra esse colaborador — ver 024_ferias_excecoes.sql. */
   podeFracionarFerias: boolean;
   podeVenderFerias: boolean;
@@ -358,7 +382,10 @@ interface LinhaSolicitacao {
   userId: string;
   setorId: string | null;
   solicitantePapel: string | null;
-  responsavelPrimeiraEtapaId: string | null;
+  responsaveisPrimeiraEtapaIds: string[];
+  aprovadoresEtapa1Nomes: string[] | null;
+  aprovadoresEtapa1Ids: string[] | null;
+  papelEtapaAtual: string | null;
   funcionarioNome: string;
   funcionarioEmail: string;
   avatarUrl: string | null;
@@ -393,7 +420,22 @@ const SELECT_SOLICITACAO = (sql: ReturnType<typeof postgres>) => sql`
          f.data_inicio_sugerida, f.data_fim_sugerida,
          to_char(f.ajuste_sugerido_em, 'DD/MM/YYYY') AS "ajusteSugeridoEm",
          f.motivo_ajuste,
-         ${responsavelPrimeiraEtapaSql(sql)} AS "responsavelPrimeiraEtapaId",
+         ${responsaveisPrimeiraEtapaSql(sql)} AS "responsaveisPrimeiraEtapaIds",
+         (SELECT array_agg(a2.nome) FROM ferias_aprovacoes_etapa1 fa
+          JOIN users a2 ON a2.id = fa.aprovador_id
+          WHERE fa.solicitacao_id = f.id) AS "aprovadoresEtapa1Nomes",
+         (SELECT array_agg(fa.aprovador_id) FROM ferias_aprovacoes_etapa1 fa
+          WHERE fa.solicitacao_id = f.id) AS "aprovadoresEtapa1Ids",
+         -- Papel que decide a etapa ATUAL (só vale pra APROVADO_GESTOR/
+         -- APROVADO_RH — a 1ª etapa é multiaprovação, não um papel só).
+         -- Configurável por grupo de entidade (fluxo_papel_por_etapa,
+         -- migration 044); sem exceção pro grupo, cai no padrão (RH /
+         -- Tesoureiro Assistente).
+         COALESCE(
+           (SELECT r2.codigo FROM fluxo_papel_por_etapa fp JOIN roles r2 ON r2.id = fp.papel_id
+            WHERE fp.grupo = e.grupo AND fp.etapa = f.status),
+           CASE f.status WHEN 'APROVADO_GESTOR' THEN 'RH' WHEN 'APROVADO_RH' THEN 'ASSISTENTE' END
+         ) AS "papelEtapaAtual",
          u.id            AS "userId",
          u.setor_id      AS "setorId",
          ru.codigo       AS "solicitantePapel",
@@ -409,6 +451,7 @@ const SELECT_SOLICITACAO = (sql: ReturnType<typeof postgres>) => sql`
   FROM ferias_solicitacoes f
   JOIN users u ON u.id = f.user_id
   LEFT JOIN roles ru ON ru.id = u.role_id
+  LEFT JOIN entities e ON e.id = u.entity_id
   LEFT JOIN users ag ON ag.id = f.aprovado_gestor_por
   LEFT JOIN users rh ON rh.id = f.aprovado_rh_por
   LEFT JOIN users ap ON ap.id = f.aprovado_por
@@ -436,7 +479,10 @@ function paraDTO(linha: LinhaSolicitacao): SolicitacaoFeriasDTO {
     tipo: linha.tipo,
     userId: linha.userId,
     solicitantePapel: linha.solicitantePapel ?? undefined,
-    responsavelPrimeiraEtapaId: linha.responsavelPrimeiraEtapaId ?? undefined,
+    responsaveisPrimeiraEtapaIds: linha.responsaveisPrimeiraEtapaIds,
+    aprovadoresEtapa1Nomes: linha.aprovadoresEtapa1Nomes ?? [],
+    aprovadoresEtapa1Ids: linha.aprovadoresEtapa1Ids ?? [],
+    papelEtapaAtual: linha.papelEtapaAtual,
     etapaRhDispensada: linha.origem === "SOLICITACAO" && linha.solicitantePapel === "RH" && !linha.aprovadoRhEm,
     funcionarioNome: linha.funcionarioNome,
     matricula: "",
@@ -452,6 +498,7 @@ function paraDTO(linha: LinhaSolicitacao): SolicitacaoFeriasDTO {
     diasRestantes: Math.max(0, DIAS_FERIAS_CICLO - linha.dias),
     diasTotais: DIAS_FERIAS_CICLO,
     status: statusParaFront(linha.status),
+    observacoes: linha.observacoes ?? undefined,
     motivoRejeicao: linha.motivo_recusa ?? undefined,
     origem: linha.origem,
     aprovadoGestorNome: linha.aprovadoGestorNome ?? undefined,
@@ -480,12 +527,14 @@ function periodoSugerido(linha: LinhaSolicitacao): string | undefined {
 /* ── Consultas ─────────────────────────────────────────────────────────── */
 
 /**
- * Lista solicitações para a Visão geral. Se `gestorId` for informado, restringe
- * às solicitações dos setores que esse gestor lidera (gestor só vê a própria
- * equipe); sem ele, lista todas (DP/RH/ADMIN).
+ * Lista solicitações para a Visão geral. Se `aprovadorId` for informado,
+ * restringe às solicitações de colaboradores vinculados (user_setor) a um
+ * setor cujo gestor OU coordenador seja esse `aprovadorId` (GESTOR/
+ * COORDENADOR só veem a própria equipe, em qualquer setor que lidere); sem
+ * ele, lista todas (COORDENADOR DP/RH/ADMIN).
  */
 export async function listSolicitacoes(
-  gestorId?: string,
+  aprovadorId?: string,
   incluirHistoricoCompleto = false,
 ): Promise<SolicitacaoFeriasDTO[]> {
   const sql = getDatabase();
@@ -502,8 +551,11 @@ export async function listSolicitacoes(
         LIMIT 1
       ))
     ${
-      gestorId
-        ? sql`AND u.setor_id IN (SELECT id FROM setor WHERE gestor_id = ${gestorId})`
+      aprovadorId
+        ? sql`AND EXISTS (
+            SELECT 1 FROM user_setor us JOIN setor s ON s.id = us.setor_id
+            WHERE us.user_id = u.id AND (s.gestor_id = ${aprovadorId} OR s.manager_id = ${aprovadorId})
+          )`
         : sql``
     }
     ORDER BY f.created_at DESC
@@ -524,15 +576,20 @@ export async function listMinhasSolicitacoes(
   return linhas.map((linha) => {
     const inicio = paraData(linha.data_inicio) ?? new Date();
     const fim = paraData(linha.data_fim) ?? inicio;
-    const tipoLabel = linha.tipo === "FOLGA" ? "Folga" : "Férias Regulares";
+    const tipoLabel = linha.tipo === "FOLGA" ? "Folga" : "Férias";
     const detalhe =
       linha.dias_vendidos > 0
         ? `${linha.dias} dias corridos + ${linha.dias_vendidos} vendidos`
         : `${linha.dias} dias corridos`;
+    // Ciclo do INÍCIO do pedido, não o ciclo "vigente hoje" — um pedido
+    // antecipado já pertence ao próximo ciclo (ver cicloAquisitivoFim em
+    // getResumoFerias/NovaSolicitacaoForm).
+    const cicloDoPedido = cicloAquisitivoVigente(paraData(linha.data_admissao), inicio);
     return {
       id: linha.id,
       periodo: formatarPeriodo(inicio, fim),
       detalhe,
+      ciclo: cicloDoPedido ? formatarCicloAno(cicloDoPedido.inicio, cicloDoPedido.fim) : "—",
       tipo: tipoLabel,
       tipoBase: linha.tipo,
       diasVendidos: linha.dias_vendidos,
@@ -617,6 +674,7 @@ export async function getResumoFerias(userId: string): Promise<FeriasResumoDTO> 
     periodoAquisitivo: ciclo
       ? `${formatarPeriodoResumo(ciclo.inicio)} - ${formatarPeriodoResumo(ciclo.fim)}`
       : "—",
+    cicloAquisitivoFim: ciclo?.fim ?? null,
     proximaAprovada,
   };
 }
@@ -629,6 +687,18 @@ function formatarPeriodoResumo(iso: string): string {
   return `${d.getDate()} ${mesCap} ${d.getFullYear()}`;
 }
 
+/**
+ * Ciclo aquisitivo em formato curto, só com o(s) ano(s): "2025/2026", ou
+ * "2026" quando início e fim caem no mesmo ano. O ciclo completo (dia/mês)
+ * só confundia o colaborador (ex.: "3 Abr 2025 - 2 Abr 2026" lido como uma
+ * data de prazo) — o que importa pra ele é saber em qual ciclo está.
+ */
+function formatarCicloAno(inicioIso: string, fimIso: string): string {
+  const anoInicio = new Date(inicioIso).getFullYear();
+  const anoFim = new Date(fimIso).getFullYear();
+  return anoInicio === anoFim ? `${anoInicio}` : `${anoInicio}/${anoFim}`;
+}
+
 /* ── Escrita ───────────────────────────────────────────────────────────── */
 
 type StatusInicialSolicitacao = "PENDENTE" | "APROVADO_GESTOR" | "APROVADO_RH";
@@ -637,19 +707,21 @@ type StatusInicialSolicitacao = "PENDENTE" | "APROVADO_GESTOR" | "APROVADO_RH";
 async function getRoteamentoInicialSolicitacao(
   sql: ReturnType<typeof postgres>,
   userId: string,
-): Promise<{ gestorId: string | null; statusInicial: StatusInicialSolicitacao }> {
+): Promise<{ responsaveisIds: string[]; statusInicial: StatusInicialSolicitacao }> {
   const [row] = await sql<{
-    responsavelId: string | null;
+    responsaveisIds: string[];
     statusSemChefia: "APROVADO_GESTOR" | "APROVADO_RH";
   }[]>`
-    SELECT ${responsavelPrimeiraEtapaSql(sql)} AS "responsavelId",
+    SELECT ${responsaveisPrimeiraEtapaSql(sql)} AS "responsaveisIds",
            ${statusAposChefiaSql(sql)} AS "statusSemChefia"
-    FROM users u WHERE u.id = ${userId}
+    FROM users u
+    LEFT JOIN entities e ON e.id = u.entity_id
+    WHERE u.id = ${userId}
   `;
-  const gestorId = row?.responsavelId ?? null;
+  const responsaveisIds = row?.responsaveisIds ?? [];
   return {
-    gestorId,
-    statusInicial: gestorId ? "PENDENTE" : row?.statusSemChefia ?? "APROVADO_GESTOR",
+    responsaveisIds,
+    statusInicial: responsaveisIds.length > 0 ? "PENDENTE" : row?.statusSemChefia ?? "APROVADO_GESTOR",
   };
 }
 
@@ -683,8 +755,8 @@ export interface CriarSolicitacaoResultado {
   solicitacao: SolicitacaoFeriasDTO;
   /** Status inicial: chefia, RH ou Assistente (solicitante RH sem chefia). */
   statusInicial: StatusInicialSolicitacao;
-  /** Gestor a notificar; null quando caiu no fallback (notificar RH ou Assistente). */
-  gestorId: string | null;
+  /** Responsáveis a notificar (gestor+coordenador de cada setor); vazio quando caiu no fallback (notificar RH ou Assistente). */
+  responsaveisIds: string[];
 }
 
 /**
@@ -810,7 +882,7 @@ export async function criarSolicitacao(
   }
 
   // Roteamento da 1ª etapa: precisa passar pelo gestor?
-  const { gestorId, statusInicial } = await getRoteamentoInicialSolicitacao(sql, userId);
+  const { responsaveisIds, statusInicial } = await getRoteamentoInicialSolicitacao(sql, userId);
 
   const [criada] = await sql<{ id: string }[]>`
     INSERT INTO ferias_solicitacoes (
@@ -831,7 +903,7 @@ export async function criarSolicitacao(
   return {
     solicitacao: paraDTO(linha),
     statusInicial,
-    gestorId,
+    responsaveisIds,
   };
 }
 
@@ -971,6 +1043,95 @@ export async function sincronizarFeriasLegado(
   return inserido.count > 0 ? { inseridos: 1, atualizados: 0, ignorados: 0 } : ignorado;
 }
 
+/**
+ * Importa férias já AGENDADAS na folha do APS (pagamento previsto,
+ * dbo.TEMP_Payment) — diferente de sincronizarFeriasLegado (eSocial, só
+ * depois de encerrada): aqui é uma previsão que pode mudar até a data
+ * chegar, por isso cada pagamento (`legado_pagamento_id`) é atualizado, não
+ * só criado uma vez. Nunca mexe em solicitações normais, registros manuais,
+ * ou nas importadas do eSocial (histórico passado continua intocado). O
+ * chamador abre a transação; no login, comSavepoint isola falhas do APS.
+ */
+export async function sincronizarFeriasAgendadaLegado(
+  userId: string,
+): Promise<ResultadoSincronizacaoFerias> {
+  const sql = getDatabase();
+  const [u] = await sql<{ cpf: string | null; data_admissao: unknown }[]>`
+    SELECT cpf, data_admissao FROM users WHERE id = ${userId} LIMIT 1
+  `;
+  const cpf = u?.cpf?.replace(/\D/g, "") ?? "";
+  const totais: ResultadoSincronizacaoFerias = { inseridos: 0, atualizados: 0, ignorados: 0 };
+  if (cpf.length !== 11) return { ...totais, ignorados: 1 };
+
+  const agendadas = await buscarFeriasAgendadasLegado(cpf);
+  if (agendadas.length === 0) return { ...totais, ignorados: 1 };
+
+  // Serializa sincronizações simultâneas da mesma pessoa (login/script).
+  await sql`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+
+  for (const evento of agendadas) {
+    const [existente] = await sql<{ id: string; user_id: string; origem: string; status: string }[]>`
+      SELECT id, user_id, origem, status FROM ferias_solicitacoes
+      WHERE legado_pagamento_id = ${evento.idPagamento}
+    `;
+    if (existente && (existente.user_id !== userId || existente.origem !== 'REGISTRO_MANUAL' || existente.status !== 'APROVADO')) {
+      totais.ignorados++;
+      continue;
+    }
+
+    const [sobreposta] = await sql<{ id: string }[]>`
+      SELECT id FROM ferias_solicitacoes
+      WHERE user_id = ${userId} AND tipo = 'FERIAS'
+        AND (${existente?.id ?? null}::uuid IS NULL OR id <> ${existente?.id ?? null})
+        AND status NOT IN ('RECUSADO', 'CANCELADO')
+        AND daterange(data_inicio, data_fim, '[]')
+            && daterange(${evento.dataInicio}::date, ${evento.dataFim}::date, '[]')
+      LIMIT 1
+    `;
+    if (sobreposta) {
+      totais.ignorados++;
+      continue;
+    }
+
+    const dias = Math.round(
+      (new Date(evento.dataFim).getTime() - new Date(evento.dataInicio).getTime()) / 86_400_000,
+    ) + 1;
+    const ciclo = cicloAquisitivoVigente(paraData(u.data_admissao), new Date(evento.dataInicio));
+    const observacoes = `Agendado automaticamente na folha do APS (pagamento #${evento.idPagamento}).`;
+
+    if (existente) {
+      const atualizado = await sql`
+        UPDATE ferias_solicitacoes
+        SET data_inicio = ${evento.dataInicio}, data_fim = ${evento.dataFim}, dias = ${dias},
+            periodo_aquisitivo_inicio = ${ciclo?.inicio ?? null},
+            periodo_aquisitivo_fim = ${ciclo?.fim ?? null}, observacoes = ${observacoes}
+        WHERE id = ${existente.id}
+          AND (data_inicio IS DISTINCT FROM ${evento.dataInicio}::date
+            OR data_fim IS DISTINCT FROM ${evento.dataFim}::date OR dias IS DISTINCT FROM ${dias})
+      `;
+      if (atualizado.count > 0) totais.atualizados++;
+      else totais.ignorados++;
+      continue;
+    }
+
+    const inserido = await sql`
+      INSERT INTO ferias_solicitacoes (
+        user_id, tipo, data_inicio, data_fim, dias, observacoes,
+        periodo_aquisitivo_inicio, periodo_aquisitivo_fim,
+        status, origem, confirmado, legado_pagamento_id
+      ) VALUES (
+        ${userId}, 'FERIAS', ${evento.dataInicio}, ${evento.dataFim}, ${dias}, ${observacoes},
+        ${ciclo?.inicio ?? null}, ${ciclo?.fim ?? null},
+        'APROVADO', 'REGISTRO_MANUAL', TRUE, ${evento.idPagamento}
+      ) ON CONFLICT (legado_pagamento_id) DO NOTHING
+    `;
+    if (inserido.count > 0) totais.inseridos++;
+    else totais.ignorados++;
+  }
+
+  return totais;
+}
+
 /** Recarrega e mapeia a solicitação após um UPDATE. */
 async function recarregarDTO(
   sql: ReturnType<typeof postgres>,
@@ -983,23 +1144,60 @@ async function recarregarDTO(
 }
 
 /**
- * 1ª etapa — chefia aprova: PENDENTE → RH ou Assistente (solicitante RH).
- * Retorna null se a solicitação não existir ou não estiver mais PENDENTE.
+ * 1ª etapa — multiaprovação: GESTOR/COORDENADOR de cada setor vinculado ao
+ * colaborador (ver responsaveisPrimeiraEtapaSql) precisam aprovar. Grava a
+ * aprovação de `aprovadorId` (idempotente) e só avança o status (PENDENTE →
+ * RH ou Assistente, solicitante RH) quando TODOS os responsáveis tiverem
+ * aprovado — enquanto faltar alguém, devolve o DTO ainda com status
+ * PENDENTE. Retorna null se a solicitação não existir, não estiver mais
+ * PENDENTE, ou `aprovadorId` não for um dos responsáveis (a autorização de
+ * papel/rota já barra isso antes — ver podeDecidirEtapa — aqui é só a
+ * última trava).
  */
-export async function aprovarSolicitacao(
+export async function aprovarEtapa1(
   id: string,
-  gestorId: string,
+  aprovadorId: string,
 ): Promise<SolicitacaoFeriasDTO | null> {
   const sql = getDatabase();
-  const atualizado = await sql`
-    UPDATE ferias_solicitacoes f
-    SET status = ${statusAposChefiaSql(sql)},
-        aprovado_gestor_por = ${gestorId}, aprovado_gestor_em = NOW(),
-        motivo_recusa = NULL
-    FROM users u
-    WHERE f.id = ${id} AND f.user_id = u.id AND f.status = 'PENDENTE'
+
+  const [info] = await sql<{ status: StatusDB; responsaveisIds: string[] }[]>`
+    SELECT f.status, ${responsaveisPrimeiraEtapaSql(sql)} AS "responsaveisIds"
+    FROM ferias_solicitacoes f
+    JOIN users u ON u.id = f.user_id
+    LEFT JOIN entities e ON e.id = u.entity_id
+    WHERE f.id = ${id}
+    FOR UPDATE OF f
   `;
-  if (atualizado.count === 0) return null;
+  if (!info || info.status !== "PENDENTE" || !info.responsaveisIds.includes(aprovadorId)) {
+    return null;
+  }
+
+  await sql`
+    INSERT INTO ferias_aprovacoes_etapa1 (solicitacao_id, aprovador_id)
+    VALUES (${id}, ${aprovadorId})
+    ON CONFLICT (solicitacao_id, aprovador_id) DO NOTHING
+  `;
+
+  const [{ faltam }] = await sql<{ faltam: number }[]>`
+    SELECT COUNT(*)::int AS faltam
+    FROM unnest(${info.responsaveisIds}::uuid[]) AS r(id)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ferias_aprovacoes_etapa1
+      WHERE solicitacao_id = ${id} AND aprovador_id = r.id
+    )
+  `;
+
+  if (faltam === 0) {
+    await sql`
+      UPDATE ferias_solicitacoes f
+      SET status = ${statusAposChefiaSql(sql)},
+          aprovado_gestor_por = ${aprovadorId}, aprovado_gestor_em = NOW(),
+          motivo_recusa = NULL
+      FROM users u
+      WHERE f.id = ${id} AND f.user_id = u.id
+    `;
+  }
+
   return recarregarDTO(sql, id);
 }
 
@@ -1096,8 +1294,8 @@ export interface AceitarAjusteResultado {
   solicitacao: SolicitacaoFeriasDTO;
   /** Status resultante conforme chefia e papel do solicitante. */
   statusInicial: StatusInicialSolicitacao;
-  /** Gestor a notificar; null quando caiu no fallback (notificar RH ou Assistente). */
-  gestorId: string | null;
+  /** Responsáveis a notificar; vazio quando caiu no fallback (notificar RH ou Assistente). */
+  responsaveisIds: string[];
 }
 
 /**
@@ -1136,7 +1334,11 @@ export async function aceitarAjusteSolicitacao(
   if (!novoInicio || !novoFim) return null;
   const dias = Math.round((novoFim.getTime() - novoInicio.getTime()) / 86_400_000) + 1;
 
-  const { gestorId, statusInicial } = await getRoteamentoInicialSolicitacao(sql, userId);
+  const { responsaveisIds, statusInicial } = await getRoteamentoInicialSolicitacao(sql, userId);
+
+  // Limpa aprovações parciais da 1ª etapa do período anterior — o fluxo
+  // reinicia pro período novo, ninguém aprovou ESTE período ainda.
+  await sql`DELETE FROM ferias_aprovacoes_etapa1 WHERE solicitacao_id = ${id}`;
 
   const atualizado = await sql`
     UPDATE ferias_solicitacoes
@@ -1155,7 +1357,7 @@ export async function aceitarAjusteSolicitacao(
 
   const dto = await recarregarDTO(sql, id);
   if (!dto) return null;
-  return { solicitacao: dto, statusInicial, gestorId };
+  return { solicitacao: dto, statusInicial, responsaveisIds };
 }
 
 /**
@@ -1275,18 +1477,22 @@ export async function excluirSolicitacao(
 /* ── Visões (gestor / DP / RH) e lembretes ────────────────────────────────── */
 
 /**
- * Férias da EQUIPE de um gestor (setor cujo gestor_id = gestorId), em andamento
- * ou já confirmadas — para o dialog "Calendário da equipe" (evitar conflitos).
+ * Férias da EQUIPE de um gestor/coordenador (setores que lidera, via
+ * user_setor), em andamento ou já confirmadas — para o dialog "Calendário
+ * da equipe" (evitar conflitos).
  */
 export async function listSolicitacoesEquipe(
-  gestorId: string,
+  aprovadorId: string,
 ): Promise<SolicitacaoFeriasDTO[]> {
   const sql = getDatabase();
   const linhas = await sql<LinhaSolicitacao[]>`
     ${SELECT_SOLICITACAO(sql)}
     WHERE f.tipo = 'FERIAS'
       AND f.status IN ('APROVADO_GESTOR', 'APROVADO_RH', 'APROVADO')
-      AND u.setor_id IN (SELECT id FROM setor WHERE gestor_id = ${gestorId})
+      AND EXISTS (
+        SELECT 1 FROM user_setor us JOIN setor s ON s.id = us.setor_id
+        WHERE us.user_id = u.id AND (s.gestor_id = ${aprovadorId} OR s.manager_id = ${aprovadorId})
+      )
     ORDER BY f.data_inicio ASC
   `;
   return linhas.map(paraDTO);
@@ -1447,7 +1653,9 @@ export async function getSolicitacaoParaNotificar(id: string): Promise<{
   dias: number;
   /** Papel do solicitante (informativo). */
   solicitantePapel: string | null;
-  responsavelPrimeiraEtapaId: string | null;
+  responsaveisPrimeiraEtapaIds: string[];
+  /** Papel que decide a etapa atual (APROVADO_GESTOR/APROVADO_RH), configurável por grupo; null nas demais etapas. */
+  papelEtapaAtual: string | null;
   /** FERIAS ou FOLGA — pro texto/ícone da notificação dizer qual dos dois é. */
   tipo: "FERIAS" | "FOLGA";
 } | null> {
@@ -1466,7 +1674,8 @@ export async function getSolicitacaoParaNotificar(id: string): Promise<{
     periodo: formatarPeriodo(inicio, fim),
     dias: linha.dias,
     solicitantePapel: linha.solicitantePapel,
-    responsavelPrimeiraEtapaId: linha.responsavelPrimeiraEtapaId,
+    responsaveisPrimeiraEtapaIds: linha.responsaveisPrimeiraEtapaIds,
+    papelEtapaAtual: linha.papelEtapaAtual,
     tipo: linha.tipo,
   };
 }

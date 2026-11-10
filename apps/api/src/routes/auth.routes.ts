@@ -6,7 +6,9 @@ import { authenticateWithLdap, LdapUnavailableError } from "../lib/ldap.js";
 import {
   listModulosBetaLiberadosPorPapel,
   listModulosRestritosPorPapel,
+  listModulosRestritosPorSetores,
 } from "../lib/modulosVisibilidade.js";
+import { listUsuarioSetores } from "../lib/usuarioSetores.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
 import {
   atualizarPerfilProprio,
@@ -39,17 +41,44 @@ function emailValido(email: string) {
   return email.trim().toLowerCase().endsWith(DOMINIO_CORP);
 }
 
+/** Setor cuja equipe sempre tem o VR (mesma regra de vr.routes.ts e das policies vr_*_acesso). */
+const SETOR_RH_VR = "Recursos Humanos";
+
 /**
- * Módulos (sidebar + rota, ver moduloCodigo em AppSidebar.tsx) que o papel
- * informado NÃO pode ver/acessar, calculado a partir de modulos_visibilidade
- * — gravado no token em todo login (ver paraAuthUser/paraAuthUserDeDetalhado
- * abaixo). ADMIN e modo dev (papelCodigo undefined) sempre liberados: mesma
- * convenção de exigirPapeis() (ADMIN sempre passa), então nem consulta o
- * banco pra esses dois casos.
+ * Módulos (sidebar + rota, ver moduloCodigo em AppSidebar.tsx) que o usuário
+ * NÃO pode ver/acessar, calculado a partir de modulos_visibilidade (por
+ * papel) e modulos_visibilidade_setor (por setor) — gravado no token em todo
+ * login (ver paraAuthUser/paraAuthUserDeDetalhado abaixo). É a UNIÃO das duas
+ * listas: visível só quando papel E (todos os) setor(es) permitem (E lógico
+ * — ver 049_modulos_visibilidade_setor.sql). ADMIN e modo dev (papelCodigo
+ * undefined) sempre liberados: mesma convenção de exigirPapeis() (ADMIN
+ * sempre passa), então nem consulta o banco pra esses dois casos.
+ *
+ * Exceção: o módulo "vr" é sempre visível pra quem é do setor Recursos
+ * Humanos (`setor`), qualquer que seja o papel — a visibilidade por papel/setor
+ * só consegue tirar módulo, nunca dar, e a equipe do RH tem papel COLABORADOR.
  */
-async function calcularModulosRestritos(papelCodigo: string | undefined): Promise<string[]> {
+async function calcularModulosRestritos(
+  papelCodigo: string | undefined,
+  userId: string,
+  setor: string | undefined,
+): Promise<string[]> {
   if (!papelCodigo || papelCodigo === "ADMIN") return [];
-  return listModulosRestritosPorPapel(papelCodigo);
+
+  const vinculos = await listUsuarioSetores(userId);
+  const setorIds = vinculos.map((v) => v.setorId);
+
+  const [restritosPorPapel, restritosPorSetor] = await Promise.all([
+    listModulosRestritosPorPapel(papelCodigo),
+    listModulosRestritosPorSetores(setorIds),
+  ]);
+  const restritos = new Set([...restritosPorPapel, ...restritosPorSetor]);
+
+  // VR: quem é do setor Recursos Humanos sempre vê, qualquer que seja o papel
+  // (a visibilidade por papel/setor só consegue tirar módulo, nunca dar).
+  if (setor === SETOR_RH_VR) restritos.delete("vr");
+
+  return [...restritos];
 }
 
 /**
@@ -58,9 +87,17 @@ async function calcularModulosRestritos(papelCodigo: string | undefined): Promis
  * ADMIN e modo dev sempre liberados (mesma convenção de
  * calcularModulosRestritos acima).
  */
-async function calcularModulosBetaLiberados(papelCodigo: string | undefined): Promise<string[]> {
+async function calcularModulosBetaLiberados(
+  papelCodigo: string | undefined,
+  setor: string | undefined,
+): Promise<string[]> {
   if (!papelCodigo || papelCodigo === "ADMIN") return [];
-  return listModulosBetaLiberadosPorPapel(papelCodigo);
+  const liberados = await listModulosBetaLiberadosPorPapel(papelCodigo);
+
+  // VR: a equipe do RH já usa sem cadeado (mesma exceção de calcularModulosRestritos).
+  if (setor === SETOR_RH_VR && !liberados.includes("vr")) liberados.push("vr");
+
+  return liberados;
 }
 
 /** Monta o AuthUser do token a partir do usuário do banco. */
@@ -74,8 +111,8 @@ async function paraAuthUser(user: AppUser): Promise<AuthUser> {
     funcao: user.funcao ?? undefined,
     avatar: user.avatarUrl ?? undefined,
     papelCodigo,
-    modulosRestritos: await calcularModulosRestritos(papelCodigo),
-    modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo),
+    modulosRestritos: await calcularModulosRestritos(papelCodigo, user.id, user.setor ?? undefined),
+    modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo, user.setor ?? undefined),
   };
 }
 
@@ -90,8 +127,8 @@ async function paraAuthUserDeDetalhado(usuario: UsuarioDetalhado): Promise<AuthU
     funcao: usuario.funcao || undefined,
     avatar: usuario.fotoUrl || undefined,
     papelCodigo,
-    modulosRestritos: await calcularModulosRestritos(papelCodigo),
-    modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo),
+    modulosRestritos: await calcularModulosRestritos(papelCodigo, usuario.id, usuario.setor || undefined),
+    modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo, usuario.setor || undefined),
   };
 }
 

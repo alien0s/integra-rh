@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 import { comSavepoint, getDatabase } from './database.js';
-import { sincronizarFeriasLegado } from './ferias.js';
+import { sincronizarFeriasAgendadaLegado, sincronizarFeriasLegado } from './ferias.js';
 import { emitirParaPapeis } from './notificacoes.js';
 import { sincronizarQualificacoesLegado } from './qualificacoes-legado.js';
 import {
@@ -71,6 +71,7 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
     `;
     await comSavepoint(() => sincronizarDadosLegado(user.id, profile.email));
     await comSavepoint(() => sincronizarFeriasLegado(user.id));
+    await comSavepoint(() => sincronizarFeriasAgendadaLegado(user.id));
     await comSavepoint(() => sincronizarQualificacoesLegado(user.id));
 
     return { ...user, nome: profile.nome, avatarUrl: profile.avatarUrl ?? null };
@@ -96,6 +97,7 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
   // a função já trata isso (no-op sem CPF), mas fica pronta pro dia que
   // criar com enriquecimento também.
   await comSavepoint(() => sincronizarFeriasLegado(user.id));
+  await comSavepoint(() => sincronizarFeriasAgendadaLegado(user.id));
   await comSavepoint(() => sincronizarQualificacoesLegado(user.id));
 
   return user;
@@ -248,25 +250,34 @@ async function inserirUsuarioComLegado(
  * /auth/local/login em auth.routes.ts), não só no 1º acesso. Compara o que já
  * está em `users` com o que o APS tem agora e corrige o que estiver
  * desatualizado (ex.: funcionário corrigiu o nome, mudou de estado civil,
- * cidade ou conta bancária no RH) — sem precisar de reimport manual.
+ * cidade, conta bancária, função ou entidade no RH) — sem precisar de
+ * reimport manual.
  *
  * Regras:
  * - Só sobrescreve um campo quando o APS tem um valor para ele (nunca apaga
  *   um dado já preenchido por causa de uma resposta vazia/parcial do
  *   legado) e só grava quando pelo menos um campo realmente mudou — evita
  *   tocar `updated_at` à toa em todo login de quem já está em dia.
- * - `telefone`, `entity_id` e `estado_civil_id` são EXCEÇÃO: continuam só
- *   sendo preenchidos quando ainda estão vazios, nunca sobrescritos depois
- *   disso — diferente dos demais, esses três também podem ser ajustados
- *   manualmente dentro do próprio sistema (telefone em PATCH /auth/me pelo
- *   colaborador OU em PATCH /usuarios/:usuarioId pelo ADMIN; estado civil em
- *   PATCH /auth/me pelo colaborador, no modal de autoatendimento — nesses
- *   casos o DP/Coordenador DP é notificado pra replicar a mudança no APS, ver
- *   notificarDpParaAtualizarAps; entidade em PATCH /usuarios/:usuarioId pelo
- *   ADMIN), então o APS não é a única fonte de verdade pra eles depois do
- *   cadastro inicial.
- * - NUNCA mexe em role_id/setor_id/function_id — papel, setor e função são
- *   decisão manual do RH, não do legado (ver mapearFuncaoParaPapel).
+ * - `telefone` e `estado_civil_id` são EXCEÇÃO: continuam só sendo
+ *   preenchidos quando ainda estão vazios, nunca sobrescritos depois disso —
+ *   diferente dos demais, esses dois também podem ser ajustados manualmente
+ *   dentro do próprio sistema (telefone em PATCH /auth/me pelo colaborador OU
+ *   em PATCH /usuarios/:usuarioId pelo ADMIN; estado civil em PATCH /auth/me
+ *   pelo colaborador, no modal de autoatendimento — nesses casos o
+ *   DP/Coordenador DP é notificado pra replicar a mudança no APS, ver
+ *   notificarDpParaAtualizarAps), então o APS não é a única fonte de verdade
+ *   pra eles depois do cadastro inicial.
+ * - `function_id` e `entity_id` SÃO corrigidos quando divergirem do APS
+ *   (reativado — antes ficavam de fora: função nunca era tocada depois do 1º
+ *   acesso, e entidade só era preenchida quando ainda vazia). `role_id` e
+ *   `setor_id` continuam intocados — papel e setor seguem sendo decisão
+ *   manual do RH, sem equivalente direto no legado.
+ *   - Função: casa `legado.funcao` (job_title_name, texto livre) com
+ *     `functions.nome` por igualdade (sem acento/caixa diferente não casa —
+ *     só nome idêntico, ignorando espaços/maiúsculas); sem match no catálogo
+ *     local, não mexe (não cria função nova, nem limpa a atual).
+ *   - Entidade: casa `legado.entidade` (Cod_Entidade) com `entities.codigo_aps`,
+ *     igual já era feito pro preenchimento inicial.
  *
  * Erros (legado indisponível, etc.) propagam pro `comSavepoint` do call site
  * — nunca derrubam o login por causa disso.
@@ -286,6 +297,7 @@ export async function sincronizarDadosLegado(
       cpf: string | null;
       telefone: string | null;
       entityId: string | null;
+      functionId: string | null;
       dataAdmissao: string | null;
       dataNascimento: string | null;
       sexo: number | null;
@@ -303,6 +315,7 @@ export async function sincronizarDadosLegado(
     SELECT
       u.nome, u.cpf, u.telefone,
       u.entity_id                              AS "entityId",
+      u.function_id                            AS "functionId",
       to_char(u.data_admissao, 'YYYY-MM-DD')   AS "dataAdmissao",
       to_char(u.data_nascimento, 'YYYY-MM-DD') AS "dataNascimento",
       u.sexo,
@@ -320,6 +333,24 @@ export async function sincronizarDadosLegado(
   `;
   if (!atual) return;
 
+  // Resolve as FKs a partir do que o APS mandou — só entram na comparação se
+  // acharem um registro correspondente no catálogo local (ver docstring).
+  const entidadeCodigoAps =
+    legado.entidade && /^\d{6}$/.test(legado.entidade) ? Number(legado.entidade) : null;
+  const [entidadeResolvida] = entidadeCodigoAps
+    ? await sql<{ id: string }[]>`
+        SELECT id FROM entities WHERE codigo_aps = ${entidadeCodigoAps} LIMIT 1
+      `
+    : [];
+  const novoEntityId = entidadeResolvida?.id ?? null;
+
+  const [funcaoResolvida] = legado.funcao
+    ? await sql<{ id: string }[]>`
+        SELECT id FROM functions WHERE lower(trim(nome)) = lower(trim(${legado.funcao})) LIMIT 1
+      `
+    : [];
+  const novoFunctionId = funcaoResolvida?.id ?? null;
+
   // Campos "de verdade do APS": entram na comparação e podem ser corrigidos.
   const candidatos: [string, unknown, unknown][] = [
     ["nome", legado.nome, atual.nome],
@@ -327,8 +358,8 @@ export async function sincronizarDadosLegado(
     ["data de admissão", legado.dataAdmissao, atual.dataAdmissao],
     ["data de nascimento", legado.dataNascimento, atual.dataNascimento],
     ["sexo", legado.sexo, atual.sexo],
-    // "estado civil" NÃO entra aqui — é exceção "preenche só se vazio",
-    // igual telefone/entidade (ver vaiPreencherEstadoCivil abaixo).
+    // "estado civil" NÃO entra aqui — é exceção "preenche só se vazio" (ver
+    // vaiPreencherEstadoCivil abaixo).
     ["cidade", legado.cidade, atual.cidade],
     ["estado", legado.uf, atual.estado],
     ["pis", legado.pis, atual.pis],
@@ -337,24 +368,18 @@ export async function sincronizarDadosLegado(
     ["dígito da conta", legado.digitoConta, atual.digitoConta],
     ["código APS", legado.codigoAps, atual.codigoAps],
     ["código APS+entidade", legado.codigoApsEntidade, atual.codigoApsEntidade],
+    ["função", novoFunctionId, atual.functionId],
+    ["entidade", novoEntityId, atual.entityId],
   ];
   const alterados = candidatos
     .filter(([, novo, velho]) => novo !== null && novo !== undefined && novo !== velho)
     .map(([campo]) => campo);
 
-  const entidadeCodigoAps =
-    legado.entidade && /^\d{6}$/.test(legado.entidade) ? Number(legado.entidade) : null;
   const vaiPreencherTelefone = atual.telefone === null && legado.telefone !== null;
-  const vaiPreencherEntidade = atual.entityId === null && entidadeCodigoAps !== null;
   const vaiPreencherEstadoCivil =
     atual.estadoCivilCodigo === null && legado.estadoCivilCodigo !== null;
 
-  if (
-    alterados.length === 0 &&
-    !vaiPreencherTelefone &&
-    !vaiPreencherEntidade &&
-    !vaiPreencherEstadoCivil
-  ) {
+  if (alterados.length === 0 && !vaiPreencherTelefone && !vaiPreencherEstadoCivil) {
     return;
   }
 
@@ -373,15 +398,15 @@ export async function sincronizarDadosLegado(
       digito_conta        = COALESCE(${legado.digitoConta ?? null}, digito_conta),
       codigo_aps          = COALESCE(${legado.codigoAps ?? null}, codigo_aps),
       codigo_aps_entidade = COALESCE(${legado.codigoApsEntidade ?? null}, codigo_aps_entidade),
+      function_id         = COALESCE(${novoFunctionId}, function_id),
+      entity_id           = COALESCE(${novoEntityId}, entity_id),
       -- Exceção: só preenche se ainda estiver vazio (edição manual protegida — ver docstring).
       telefone            = COALESCE(telefone, ${legado.telefone ?? null}),
-      entity_id           = COALESCE(entity_id, (SELECT id FROM entities WHERE codigo_aps = ${entidadeCodigoAps} LIMIT 1)),
       estado_civil_id     = COALESCE(estado_civil_id, (SELECT id FROM estados_civis WHERE codigo = ${legado.estadoCivilCodigo ?? null}))
     WHERE id = ${userId}
   `;
 
   if (vaiPreencherTelefone) alterados.push("telefone");
-  if (vaiPreencherEntidade) alterados.push("entidade");
   if (vaiPreencherEstadoCivil) alterados.push("estado civil");
   console.log(`[usuarios] dados de ${userId} sincronizados com o APS: ${alterados.join(", ")}`);
 }
@@ -710,6 +735,93 @@ export async function listAniversariantesDoMes(): Promise<AniversarianteDTO[]> {
     fotoUrl: montarAvatarUrl(row.id, row.avatar_url),
     iniciais: gerarIniciais(row.nome),
   }));
+}
+
+/** Janela de inatividade após a qual um usuário deixa de contar como online. */
+const JANELA_ONLINE_MINUTOS = 5;
+
+/** Registra o "heartbeat" de presença do usuário (ver POST /usuarios/presenca). */
+export async function registrarPresenca(usuarioId: string): Promise<void> {
+  const sql = getDatabase();
+  await sql`UPDATE users SET last_seen_at = now() WHERE id = ${usuarioId}`;
+}
+
+export interface UsuarioOnlineDTO {
+  id: string;
+  nome: string;
+  fotoUrl: string;
+  iniciais: string;
+}
+
+export interface UsuarioUltimoOnlineDTO extends UsuarioOnlineDTO {
+  /** Último heartbeat (ISO) — já fora da janela de "online agora". */
+  ultimoAcesso: string;
+}
+
+export interface PresencaResumoDTO {
+  /** Com heartbeat dentro da janela de "online agora". */
+  online: UsuarioOnlineDTO[];
+  /** Mais recentes a sair da janela de online, ordenados do mais recente pro mais antigo. */
+  ultimosOnline: UsuarioUltimoOnlineDTO[];
+  /** Quantos ativos fizeram login hoje (last_login_at). */
+  entraramHoje: number;
+}
+
+const MAX_ULTIMOS_ONLINE = 5;
+
+function mapUsuarioOnline(row: { id: string; nome: string; avatar_url: string }): UsuarioOnlineDTO {
+  return {
+    id: row.id,
+    nome: row.nome,
+    fotoUrl: montarAvatarUrl(row.id, row.avatar_url),
+    iniciais: gerarIniciais(row.nome),
+  };
+}
+
+/**
+ * Resumo de presença pro card acima da tabela de Usuários: quem está online
+ * agora (heartbeat nos últimos `JANELA_ONLINE_MINUTOS` minutos — ver
+ * registrarPresenca), os últimos a sair dessa janela, e quantos ativos
+ * fizeram login hoje. Alimenta GET /usuarios/online.
+ */
+export async function getPresencaResumo(): Promise<PresencaResumoDTO> {
+  const sql = getDatabase();
+
+  const onlineRows = await sql<{ id: string; nome: string; avatar_url: string }[]>`
+    SELECT id, nome, avatar_url
+    FROM users
+    WHERE is_active = TRUE
+      AND last_seen_at > now() - (${JANELA_ONLINE_MINUTOS}::text || ' minutes')::interval
+    ORDER BY nome
+  `;
+
+  const ultimosRows = await sql<
+    { id: string; nome: string; avatar_url: string; last_seen_at: string }[]
+  >`
+    SELECT id, nome, avatar_url, last_seen_at
+    FROM users
+    WHERE is_active = TRUE
+      AND last_seen_at IS NOT NULL
+      AND last_seen_at <= now() - (${JANELA_ONLINE_MINUTOS}::text || ' minutes')::interval
+    ORDER BY last_seen_at DESC
+    LIMIT ${MAX_ULTIMOS_ONLINE}
+  `;
+
+  const [{ total: entraramHoje }] = await sql<{ total: number }[]>`
+    SELECT COUNT(*)::int AS total
+    FROM users
+    WHERE is_active = TRUE
+      AND last_login_at >= date_trunc('day', now())
+  `;
+
+  return {
+    online: onlineRows.map(mapUsuarioOnline),
+    ultimosOnline: ultimosRows.map((row) => ({
+      ...mapUsuarioOnline(row),
+      ultimoAcesso: new Date(row.last_seen_at).toISOString(),
+    })),
+    entraramHoje,
+  };
 }
 
 /** Remove acentos, baixa a caixa e tira pontuação — pra comparar nomes sem
@@ -1204,6 +1316,7 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
     await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${existente.id}`;
     await comSavepoint(() => sincronizarDadosLegado(existente.id, email));
     await comSavepoint(() => sincronizarFeriasLegado(existente.id));
+    await comSavepoint(() => sincronizarFeriasAgendadaLegado(existente.id));
     await comSavepoint(() => sincronizarQualificacoesLegado(existente.id));
     return {
       id: existente.id,
@@ -1234,6 +1347,7 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
   // Aqui o CPF já pode vir preenchido na hora (inserirUsuarioComLegado
   // acima), então o sync já roda valendo no 1º login desta pessoa.
   await comSavepoint(() => sincronizarFeriasLegado(id));
+  await comSavepoint(() => sincronizarFeriasAgendadaLegado(id));
   await comSavepoint(() => sincronizarQualificacoesLegado(id));
 
   return user;

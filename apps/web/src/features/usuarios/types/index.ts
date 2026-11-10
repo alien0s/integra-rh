@@ -6,4 +6,9 @@ export type {
   AtualizarUsuarioInput,
   CriarUsuarioInput,
   AtividadeUsuario,
+  UsuarioOnline,
+  UsuarioUltimoOnline,
+  PresencaResumo,
+  UsuarioSetorVinculo,
+  AdicionarUsuarioSetorInput,
 } from './Usuario'

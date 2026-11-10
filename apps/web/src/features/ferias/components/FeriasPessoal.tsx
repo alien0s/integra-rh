@@ -11,6 +11,7 @@ const resumoVazio: FeriasResumo = {
   diasDisponiveis: 0,
   diasAgendados: 0,
   periodoAquisitivo: '—',
+  cicloAquisitivoFim: null,
   podeFracionarFerias: false,
   podeVenderFerias: false,
   exigeTrintaDias: false,
@@ -75,6 +76,7 @@ export function FeriasPessoal() {
           onSolicitar={solicitar}
           temFeriasPendente={temFeriasPendente}
           temFeriasAprovadaNoCiclo={temFeriasAprovadaNoCiclo}
+          cicloAquisitivoFim={resumo?.cicloAquisitivoFim}
           podeFracionarFerias={resumo?.podeFracionarFerias}
           podeVenderFerias={resumo?.podeVenderFerias}
           exigeTrintaDias={resumo?.exigeTrintaDias}

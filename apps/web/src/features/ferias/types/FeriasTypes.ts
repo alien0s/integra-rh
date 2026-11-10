@@ -39,8 +39,14 @@ export interface SolicitacaoFerias {
   userId: string
   /** Papel do solicitante (RH segue da chefia ao Assistente). */
   solicitantePapel?: string
-  /** Chefia efetiva da 1ª etapa, calculada pela API. */
-  responsavelPrimeiraEtapaId?: string
+  /** Responsáveis pela 1ª etapa (gestor+coordenador de cada setor vinculado), calculados pela API. */
+  responsaveisPrimeiraEtapaIds: string[]
+  /** Nomes de quem já aprovou a 1ª etapa — pode ser parcial, enquanto PENDENTE. */
+  aprovadoresEtapa1Nomes: string[]
+  /** IDs de quem já aprovou a 1ª etapa — pra sumir os botões de quem já aprovou, mesmo com outros ainda pendentes. */
+  aprovadoresEtapa1Ids: string[]
+  /** Papel que decide a etapa atual (RH/Assistente), configurável por grupo de entidade — null nas demais etapas. */
+  papelEtapaAtual: string | null
   /** Solicitante RH: a etapa de revisão do RH é dispensada. */
   etapaRhDispensada?: boolean
   /** Nome do colaborador solicitante. */
@@ -68,6 +74,8 @@ export interface SolicitacaoFerias {
   /** Saldo total de dias no período aquisitivo. */
   diasTotais: number
   status: StatusSolicitacaoFerias
+  /** Observação informada pelo colaborador ao solicitar. */
+  observacoes?: string
   /** Justificativa informada ao rejeitar a solicitação. */
   motivoRejeicao?: string
   origem: OrigemFerias
@@ -112,8 +120,15 @@ export interface ColaboradorPendenteFerias {
 export interface FeriasResumo {
   diasDisponiveis: number
   diasAgendados: number
-  /** Período aquisitivo legível (ex.: "15 Jun 2024 - 14 Jun 2025"). */
+  /** Ciclo aquisitivo vigente, só o(s) ano(s) (ex.: "2025/2026"). */
   periodoAquisitivo: string
+  /**
+   * Fim do período aquisitivo vigente (ISO, "YYYY-MM-DD") — o dia seguinte já
+   * é do PRÓXIMO ciclo. `diasAgendados`/`diasDisponiveis` só refletem o ciclo
+   * vigente (ancorado em "hoje"); usado em NovaSolicitacaoForm.tsx pra não
+   * bloquear um pedido cujo início já cai no próximo ciclo.
+   */
+  cicloAquisitivoFim: string | null
   /** Exceções liberadas pelo DP pra esse colaborador (aba "Exceções"). */
   podeFracionarFerias: boolean
   podeVenderFerias: boolean
@@ -160,9 +175,14 @@ export interface MinhaSolicitacao {
   id: string
   /** Período legível (ex.: "15 Dez 2023 - 29 Dez 2023"). */
   periodo: string
+  /**
+   * Ciclo aquisitivo a que esse pedido pertence, já no ano do início
+   * escolhido (não o "ciclo vigente hoje") — ex.: "2025/2026".
+   */
+  ciclo: string
   /** Detalhe de dias (ex.: "15 dias corridos"). */
   detalhe: string
-  /** Tipo (ex.: "Férias Regulares", "Folga"). */
+  /** Tipo (ex.: "Férias", "Folga"). */
   tipo: string
   /** Tipo "cru" (FERIAS/FOLGA), pra checagens sem parsear o rótulo `tipo`. */
   tipoBase: 'FERIAS' | 'FOLGA'

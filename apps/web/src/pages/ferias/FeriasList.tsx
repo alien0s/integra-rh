@@ -13,16 +13,30 @@ import { useFerias } from '@/features/ferias/hooks'
 
 /** Papéis que podem gerir o mapa de feriados (aba "Feriados"). */
 const PAPEIS_FERIADOS = new Set(['DP', 'COORDENADOR DP', 'ADMIN'])
+/**
+ * Setores cujo colaborador comum (papel base) também vê a Visão geral — só
+ * leitura, nunca aprova/recusa (isso continua travado por papel em cada ação
+ * dentro de FeriasOverview/FeriasRequestCard). Espelha a API — ver
+ * `exigirVisaoGeralFerias`/`bloquearColaboradorForaDaVisaoGeral` em
+ * apps/api/src/routes/ferias.routes.ts.
+ */
+const SETORES_COLABORADOR_VE_VISAO_GERAL = new Set(['Recursos Humanos', 'Departamento Pessoal'])
 
 /**
  * Página de Férias. A aba "Visão geral" lista as solicitações — o COLABORADOR
- * só vê a aba Pessoal. O DP/ADMIN têm também a aba "Feriados" (mapa que limita
- * o calendário). O backend é a fonte da verdade das permissões.
+ * só vê a aba Pessoal, exceto quem for do setor Recursos Humanos ou
+ * Departamento Pessoal (também vê a Visão geral, só leitura). O DP/ADMIN têm
+ * também a aba "Feriados" (mapa que limita o calendário). O backend é a
+ * fonte da verdade das permissões.
  */
 export function FeriasList() {
   const { usuario } = useAuth()
   const papel = usuario?.papelCodigo
+  const setor = usuario?.setor
   const ehColaborador = papel === 'COLABORADOR'
+  const colaboradorVeVisaoGeral =
+    ehColaborador && Boolean(setor && SETORES_COLABORADOR_VE_VISAO_GERAL.has(setor))
+  const apenasPessoal = ehColaborador && !colaboradorVeVisaoGeral
   const podeGerirFeriados = Boolean(papel && PAPEIS_FERIADOS.has(papel))
   const {
     solicitacoes,
@@ -33,8 +47,9 @@ export function FeriasList() {
     rejeitar,
     cancelar,
     registrarManual,
+    excluir,
     recarregar,
-  } = useFerias(!ehColaborador)
+  } = useFerias(!apenasPessoal)
   const [tab, setTab] = useState('visao-geral')
 
   // Recarrega a Visão geral ao voltar pra ela — reflete cancelamentos/decisões
@@ -44,7 +59,7 @@ export function FeriasList() {
     if (nova === 'visao-geral') recarregar()
   }
 
-  if (ehColaborador) {
+  if (apenasPessoal) {
     return (
       <AppLayout title="Férias" description="Home / Gestão de Pessoas / Férias">
         <FeriasPessoal />
@@ -85,6 +100,7 @@ export function FeriasList() {
             onAceitarAjuste={aceitarAjuste}
             onRejeitar={rejeitar}
             onCancelar={cancelar}
+            onExcluir={excluir}
             onRegistrarManual={registrarManual}
           />
         </TabsContent>
