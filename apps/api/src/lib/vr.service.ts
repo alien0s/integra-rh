@@ -287,20 +287,28 @@ async function listarUsuariosElegiveis(
   }));
 }
 
-/** Lançamentos pendentes de um usuário para este mês, mais antigos primeiro (FIFO). */
-async function listarLancamentosPendentes(
+/** Lançamentos pendentes do mês por usuário, mais antigos primeiro (FIFO). */
+async function listarLancamentosPendentesPorUsuario(
   sql: Sql,
   vrMesId: string,
-  userId: string,
-): Promise<LancamentoPendente[]> {
-  return sql<LancamentoPendente[]>`
-    SELECT id, tipo_lancamento AS "tipoLancamento", data_desconto AS "dataDesconto"
+  userIds: string[],
+): Promise<Map<string, LancamentoPendente[]>> {
+  const linhas = await sql<(LancamentoPendente & { userId: string })[]>`
+    SELECT id, user_id AS "userId", tipo_lancamento AS "tipoLancamento",
+           data_desconto AS "dataDesconto"
     FROM vr_lancamento
     WHERE mes_descontar_valor_id = ${vrMesId}
-      AND user_id = ${userId}
+      AND user_id = ANY(${userIds})
       AND desconto_aplicado = FALSE
     ORDER BY data_desconto ASC
   `;
+  const porUsuario = new Map<string, LancamentoPendente[]>();
+  for (const linha of linhas) {
+    const lista = porUsuario.get(linha.userId);
+    if (lista) lista.push(linha);
+    else porUsuario.set(linha.userId, [linha]);
+  }
+  return porUsuario;
 }
 
 /** Info básica do vr_mes (usada, por ex., pra montar o nome do arquivo de download). */
@@ -802,8 +810,15 @@ export async function preVisualizarFechamento(
   let totalDescontos = 0;
   let totalExtras = 0;
 
+  // Uma consulta para todos, em vez de uma por colaborador.
+  const pendentesPorUsuario = await listarLancamentosPendentesPorUsuario(
+    sql,
+    vrMesId,
+    usuarios.map((u) => u.id),
+  );
+
   for (const usuario of usuarios) {
-    const pendentes = await listarLancamentosPendentes(sql, vrMesId, usuario.id);
+    const pendentes = pendentesPorUsuario.get(usuario.id) ?? [];
 
     const extras = pendentes.filter((l) => l.tipoLancamento === "EXTRA");
     const descontos = pendentes.filter((l) => l.tipoLancamento === "DESCONTO");
@@ -915,8 +930,15 @@ export async function fecharVrPorEntidade(
     let lancamentosAplicados = 0;
     let lancamentosPendentesProximoMes = 0;
 
+    // Uma consulta para todos, em vez de uma por colaborador.
+    const pendentesPorUsuario = await listarLancamentosPendentesPorUsuario(
+      sql,
+      vrMesId,
+      usuarios.map((u) => u.id),
+    );
+
     for (const usuario of usuarios) {
-      const pendentes = await listarLancamentosPendentes(sql, vrMesId, usuario.id);
+      const pendentes = pendentesPorUsuario.get(usuario.id) ?? [];
 
       const extras = pendentes.filter((l) => l.tipoLancamento === "EXTRA");
       const descontos = pendentes.filter((l) => l.tipoLancamento === "DESCONTO");
