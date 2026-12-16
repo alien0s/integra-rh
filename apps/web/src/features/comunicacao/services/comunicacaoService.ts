@@ -106,17 +106,33 @@ export const comunicacaoService = {
     return json.data
   },
 
-  /** Envia (ou troca) o anexo de um comunicado já criado. */
-  async enviarAnexo(comunicadoId: number, arquivo: File): Promise<Comunicado> {
+  /**
+   * Envia (ou troca) o anexo de um comunicado já criado. XMLHttpRequest em vez
+   * de fetch porque só ele informa quanto já subiu (`onProgresso`, de 0 a 1).
+   */
+  enviarAnexo(
+    comunicadoId: number,
+    arquivo: File,
+    onProgresso?: (fracao: number) => void,
+  ): Promise<Comunicado> {
     const formData = new FormData()
     formData.append('anexo', arquivo)
-    const response = await fetch(`${API_URL}/comunicados/${comunicadoId}/anexo`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: formData,
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `${API_URL}/comunicados/${comunicadoId}/anexo`)
+      const token = getToken()
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+      xhr.responseType = 'json'
+      xhr.upload.addEventListener('progress', (evento) => {
+        if (evento.lengthComputable) onProgresso?.(evento.loaded / evento.total)
+      })
+      xhr.addEventListener('load', () => {
+        const corpo = xhr.response as (ApiResponse<Comunicado> & { message?: string }) | null
+        if (xhr.status >= 200 && xhr.status < 300 && corpo) resolve(corpo.data)
+        else reject(new Error(corpo?.message ?? 'Falha ao enviar o anexo'))
+      })
+      xhr.addEventListener('error', () => reject(new Error('Falha ao enviar o anexo')))
+      xhr.send(formData)
     })
-    if (!response.ok) return lancarErro(response, 'Falha ao enviar o anexo')
-    const json = (await response.json()) as ApiResponse<Comunicado>
-    return json.data
   },
 }

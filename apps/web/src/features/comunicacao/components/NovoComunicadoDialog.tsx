@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ptBR } from 'date-fns/locale'
 import { Megaphone } from 'lucide-react'
 import type { DateRange } from 'react-day-picker'
@@ -18,8 +18,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 
+import { useAnexoComunicado } from '../hooks/useAnexoComunicado'
 import { comunicacaoService } from '../services'
 import type { DiaSemana } from '../types'
+import { AnexoImagemPreview } from './AnexoImagemPreview'
 
 interface NovoComunicadoDialogProps {
   /** Chamado depois de criar com sucesso (ex.: recarregar o mural da Home). */
@@ -50,7 +52,8 @@ function paraIsoLocal(data: Date): string {
 
 /**
  * Dialog "Novo comunicado": título/descrição, período (calendário de
- * intervalo), opção de recorrência semanal e anexo opcional (imagem/PDF).
+ * intervalo), opção de recorrência semanal e anexo opcional (imagem/PDF —
+ * imagem vira WebP ao ser escolhida, com uma rosquinha de progresso).
  * Cria o comunicado e, se houver arquivo, envia o anexo em seguida.
  */
 export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDialogProps) {
@@ -63,7 +66,15 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
   const [periodo, setPeriodo] = useState<DateRange | undefined>()
   const [recorrente, setRecorrente] = useState(false)
   const [diaSemana, setDiaSemana] = useState<DiaSemana>(1)
-  const [anexo, setAnexo] = useState<File | null>(null)
+  const anexo = useAnexoComunicado()
+  const inputAnexo = useRef<HTMLInputElement>(null)
+  /** Quanto do anexo já subiu, de 0 a 1 (null = não está enviando). */
+  const [envio, setEnvio] = useState<number | null>(null)
+
+  function removerAnexo() {
+    void anexo.escolher(null)
+    if (inputAnexo.current) inputAnexo.current.value = ''
+  }
 
   function limpar() {
     setTitulo('')
@@ -71,7 +82,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
     setPeriodo(undefined)
     setRecorrente(false)
     setDiaSemana(1)
-    setAnexo(null)
+    removerAnexo()
     setErro(null)
   }
 
@@ -95,8 +106,9 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
         diaSemana: recorrente ? diaSemana : undefined,
       })
 
-      if (anexo) {
-        await comunicacaoService.enviarAnexo(comunicado.id, anexo)
+      if (anexo.arquivo) {
+        setEnvio(0)
+        await comunicacaoService.enviarAnexo(comunicado.id, anexo.arquivo, setEnvio)
       }
 
       setAberto(false)
@@ -106,6 +118,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
       setErro(error instanceof Error ? error.message : 'Falha ao criar o comunicado.')
     } finally {
       setEnviando(false)
+      setEnvio(null)
     }
   }
 
@@ -188,12 +201,29 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="comunicado-anexo">Anexo (opcional)</Label>
                 <input
+                  ref={inputAnexo}
                   id="comunicado-anexo"
                   type="file"
                   accept={TIPOS_ANEXO_ACEITOS}
-                  onChange={(e) => setAnexo(e.target.files?.[0] ?? null)}
+                  disabled={enviando}
+                  onChange={(e) => void anexo.escolher(e.target.files?.[0] ?? null)}
                   className="text-sm"
                 />
+                {anexo.previewUrl && anexo.arquivo && (
+                  <AnexoImagemPreview
+                    url={anexo.previewUrl}
+                    nome={anexo.arquivo.name}
+                    detalhe={anexo.detalhe}
+                    etapa={
+                      anexo.conversao !== null
+                        ? { rotulo: 'Preparando imagem…', progresso: anexo.conversao }
+                        : envio !== null
+                          ? { rotulo: 'Enviando…', progresso: envio }
+                          : null
+                    }
+                    onRemover={enviando ? undefined : removerAnexo}
+                  />
+                )}
               </div>
             </div>
 
@@ -217,7 +247,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
           {erro && <p className="text-sm text-destructive">{erro}</p>}
 
           <DialogFooter>
-            <Button type="submit" disabled={enviando}>
+            <Button type="submit" disabled={enviando || anexo.conversao !== null}>
               {enviando ? 'Enviando...' : 'Criar comunicado'}
             </Button>
           </DialogFooter>
