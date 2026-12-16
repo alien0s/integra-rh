@@ -1,6 +1,6 @@
 import postgres from 'postgres';
 
-import { comSavepoint, getDatabase } from './database.js';
+import { aposCommit, comSavepoint, getDatabase, rodaComoUsuario } from './database.js';
 import { sincronizarFeriasAgendadaLegado, sincronizarFeriasLegado } from './ferias.js';
 import { emitirParaPapeis } from './notificacoes.js';
 import { sincronizarQualificacoesLegado } from './qualificacoes-legado.js';
@@ -8,6 +8,62 @@ import {
   buscarFuncionarioLegado,
   type FuncionarioLegado,
 } from './mssql.js';
+
+/**
+ * Identidade "de sistema" da sincronização pós-login — mesma razão de
+ * `USUARIO_SISTEMA_LOGIN` em auth.routes.ts (ver RLS em 006_users.sql).
+ */
+const USUARIO_SISTEMA_SYNC = { id: 'sistema:login-sync', papelCodigo: 'ADMIN' };
+
+/** Sincronizações com o APS feitas no login, na ordem: a 1ª grava o CPF que as outras usam. */
+const SYNCS_LOGIN = {
+  dadosLegado: (u: { id: string; email: string }) => sincronizarDadosLegado(u.id, u.email),
+  feriasLegado: (u: { id: string }) => sincronizarFeriasLegado(u.id),
+  feriasAgendadaLegado: (u: { id: string }) => sincronizarFeriasAgendadaLegado(u.id),
+  qualificacoesLegado: (u: { id: string }) => sincronizarQualificacoesLegado(u.id),
+};
+
+type SyncLogin = keyof typeof SYNCS_LOGIN;
+
+/** Quem está sincronizando agora — dois logins seguidos não repetem o trabalho. */
+const sincronizando = new Set<string>();
+
+/**
+ * Agenda a sincronização com o APS para DEPOIS do login (pós-commit, sem
+ * ninguém esperando). Só para quem já tem cadastro: o token usa dados lidos
+ * antes da sincronização, então esperar por ela só atrasava a entrada — e um
+ * APS lento segurava o login inteiro.
+ *
+ * Cada etapa roda na própria transação, para não segurar a linha de `users`
+ * travada durante as consultas ao APS das etapas seguintes. Falha numa etapa
+ * não impede as outras (log igual ao de antes).
+ */
+export function agendarSyncLegado(
+  usuario: { id: string; email: string },
+  etapas = Object.keys(SYNCS_LOGIN) as SyncLogin[],
+): void {
+  aposCommit(() => void sincronizarAposLogin(usuario, etapas));
+}
+
+async function sincronizarAposLogin(
+  usuario: { id: string; email: string },
+  etapas: SyncLogin[],
+): Promise<void> {
+  if (sincronizando.has(usuario.id)) return;
+  sincronizando.add(usuario.id);
+  try {
+    for (const etapa of etapas) {
+      await rodaComoUsuario(USUARIO_SISTEMA_SYNC, () =>
+        comSavepoint<unknown>(() => SYNCS_LOGIN[etapa](usuario)),
+      ).catch((error) => {
+        // Falha fora do savepoint (ex.: Postgres fora do ar ou erro no commit).
+        console.error(`[usuarios] falha na sincronização pós-login (${etapa}):`, error);
+      });
+    }
+  } finally {
+    sincronizando.delete(usuario.id);
+  }
+}
 
 /** Usuário da aplicação, já resolvido com nomes de setor/função. */
 export interface AppUser {
@@ -69,10 +125,7 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
           avatar_url    = ${profile.avatarUrl ?? null}
       WHERE id = ${user.id}
     `;
-    await comSavepoint(() => sincronizarDadosLegado(user.id, profile.email));
-    await comSavepoint(() => sincronizarFeriasLegado(user.id));
-    await comSavepoint(() => sincronizarFeriasAgendadaLegado(user.id));
-    await comSavepoint(() => sincronizarQualificacoesLegado(user.id));
+    agendarSyncLegado({ id: user.id, email: profile.email });
 
     return { ...user, nome: profile.nome, avatarUrl: profile.avatarUrl ?? null };
   }
@@ -1314,10 +1367,7 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
   const existente = await getUsuarioAuthPorEmail(email);
   if (existente) {
     await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${existente.id}`;
-    await comSavepoint(() => sincronizarDadosLegado(existente.id, email));
-    await comSavepoint(() => sincronizarFeriasLegado(existente.id));
-    await comSavepoint(() => sincronizarFeriasAgendadaLegado(existente.id));
-    await comSavepoint(() => sincronizarQualificacoesLegado(existente.id));
+    agendarSyncLegado({ id: existente.id, email });
     return {
       id: existente.id,
       email: existente.email,

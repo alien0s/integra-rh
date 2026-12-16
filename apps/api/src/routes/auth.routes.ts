@@ -11,13 +11,13 @@ import {
 import { listUsuarioSetores } from "../lib/usuarioSetores.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
 import {
+  agendarSyncLegado,
   atualizarPerfilProprio,
   criarUsuarioComSenha,
   definirSenhaUsuario,
   findOrCreateUsuarioLocal,
   getUsuarioAuthPorEmail,
   getUsuarioPorId,
-  sincronizarDadosLegado,
   updateUserAvatar,
   type AppUser,
   type UsuarioDetalhado,
@@ -294,7 +294,7 @@ export async function authRoutes(app: FastifyInstance) {
 
         // Atualiza o last_login_at (regrava o mesmo hash).
         await definirSenhaUsuario(usuario.id, usuario.passwordHash);
-        await sincronizarDadosLegado(usuario.id, email);
+        agendarSyncLegado({ id: usuario.id, email }, ["dadosLegado"]);
 
         const authUser = await paraAuthUser(usuario);
         return { token: signAuthToken(authUser), user: authUser };
