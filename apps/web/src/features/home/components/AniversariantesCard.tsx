@@ -132,6 +132,9 @@ function AniversarioHojeView({ pessoa }: { pessoa: Aniversariante }) {
         <img
           src="/emojis/star-struck-3d.webp"
           alt="🤩"
+          width={24}
+          height={24}
+          loading="lazy"
           className="inline-block h-6 w-6 animate-emoji-bounce"
         />
         Hoje é aniversário de {primeiroEUltimoNome(pessoa.nome)}

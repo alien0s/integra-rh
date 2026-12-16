@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Autoplay from 'embla-carousel-autoplay'
 import { FileText } from 'lucide-react'
 
@@ -21,32 +21,59 @@ interface ComunicadosCarouselProps {
   comunicados: ComunicadoItem[]
 }
 
-/** Busca e mantém a object URL do anexo de um comunicado, liberando ao trocar/desmontar. */
-function useAnexoUrl(id: string, anexoTipo: ComunicadoItem['anexoTipo']) {
+/**
+ * Busca e mantém a object URL do anexo de um comunicado, liberando ao
+ * trocar/desmontar. Só baixa com `liberado`; chama `onTerminar` ao fim do
+ * download (com sucesso ou não).
+ */
+function useAnexoUrl(
+  id: string,
+  anexoTipo: ComunicadoItem['anexoTipo'],
+  liberado: boolean,
+  onTerminar?: () => void,
+) {
   const [url, setUrl] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!anexoTipo) return
+    if (!anexoTipo || !liberado) return
     let objectUrl: string | null = null
     let cancelado = false
 
-    comunicacaoService.baixarAnexo(Number(id)).then((blob) => {
-      if (cancelado) return
-      objectUrl = URL.createObjectURL(blob)
-      setUrl(objectUrl)
-    })
+    comunicacaoService
+      .baixarAnexo(Number(id))
+      .then((blob) => {
+        if (cancelado) return
+        objectUrl = URL.createObjectURL(blob)
+        setUrl(objectUrl)
+      })
+      .catch((error) => console.error('Erro ao baixar o anexo do comunicado', error))
+      .finally(() => {
+        if (!cancelado) onTerminar?.()
+      })
 
     return () => {
       cancelado = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [id, anexoTipo])
+  }, [id, anexoTipo, liberado, onTerminar])
 
   return url
 }
 
-function ComunicadoSlide({ comunicado }: { comunicado: ComunicadoItem }) {
-  const anexoUrl = useAnexoUrl(comunicado.id, comunicado.anexoTipo)
+interface ComunicadoSlideProps {
+  comunicado: ComunicadoItem
+  /** Pode baixar o anexo já? (ver ComunicadosCarousel) */
+  liberado: boolean
+  onAnexoTerminar?: () => void
+}
+
+function ComunicadoSlide({ comunicado, liberado, onAnexoTerminar }: ComunicadoSlideProps) {
+  const anexoUrl = useAnexoUrl(
+    comunicado.id,
+    comunicado.anexoTipo,
+    liberado,
+    onAnexoTerminar,
+  )
 
   if (comunicado.anexoTipo === 'IMAGEM' && anexoUrl) {
     return (
@@ -98,8 +125,18 @@ function ComunicadoSlide({ comunicado }: { comunicado: ComunicadoItem }) {
   )
 }
 
-/** Carrossel de comunicados e avisos — destaque grande no topo da Home. */
+/**
+ * Carrossel de comunicados e avisos — destaque grande no topo da Home.
+ *
+ * O anexo do 1º slide (o único visível ao abrir) baixa sozinho; os demais só
+ * começam depois dele, pra não disputarem a rede. `loading="lazy"` não serve
+ * aqui porque o anexo vem por fetch autenticado, não pelo `src` da imagem.
+ */
 export function ComunicadosCarousel({ comunicados }: ComunicadosCarouselProps) {
+  const [primeiroTerminou, setPrimeiroTerminou] = useState(false)
+  const aoTerminarPrimeiro = useCallback(() => setPrimeiroTerminou(true), [])
+  const liberarDemais = primeiroTerminou || !comunicados[0]?.anexoTipo
+
   return (
     <Card className="border-0 shadow-none">
       <CardContent className="p-0">
@@ -114,9 +151,13 @@ export function ComunicadosCarousel({ comunicados }: ComunicadosCarouselProps) {
             plugins={[Autoplay({ delay: 7000, stopOnMouseEnter: true, stopOnInteraction: false })]}
           >
             <CarouselContent>
-              {comunicados.map((comunicado) => (
+              {comunicados.map((comunicado, i) => (
                 <CarouselItem key={comunicado.id}>
-                  <ComunicadoSlide comunicado={comunicado} />
+                  <ComunicadoSlide
+                    comunicado={comunicado}
+                    liberado={i === 0 || liberarDemais}
+                    onAnexoTerminar={i === 0 ? aoTerminarPrimeiro : undefined}
+                  />
                 </CarouselItem>
               ))}
             </CarouselContent>
