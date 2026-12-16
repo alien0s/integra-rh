@@ -3,6 +3,9 @@ import type { Comunicado, CriarComunicadoInput } from '../types'
 
 const API_URL = '/api'
 
+/** Folga pra 10 MB numa rede ruim; depois disso libera a tela pra tentar de novo. */
+const LIMITE_ENVIO_ANEXO_MS = 3 * 60 * 1000
+
 function authHeaders(): HeadersInit {
   const token = getToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
@@ -132,6 +135,8 @@ export const comunicacaoService = {
         else reject(new Error(corpo?.message ?? 'Falha ao enviar o anexo'))
       })
       xhr.addEventListener('error', () => reject(new Error('Falha ao enviar o anexo')))
+      xhr.timeout = LIMITE_ENVIO_ANEXO_MS
+      xhr.addEventListener('timeout', () => reject(new Error('O envio demorou demais')))
       xhr.send(formData)
     })
   },

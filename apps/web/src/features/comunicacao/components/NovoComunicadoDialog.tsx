@@ -70,6 +70,13 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
   const inputAnexo = useRef<HTMLInputElement>(null)
   /** Quanto do anexo já subiu, de 0 a 1 (null = não está enviando). */
   const [envio, setEnvio] = useState<number | null>(null)
+  /**
+   * Preenchido quando o comunicado já foi criado mas o anexo falhou: a nova
+   * tentativa só reenvia o anexo, em vez de criar outro comunicado igual. Os
+   * demais campos travam, porque já foram salvos.
+   */
+  const [criadoId, setCriadoId] = useState<number | null>(null)
+  const jaCriado = criadoId !== null
 
   function removerAnexo() {
     void anexo.escolher(null)
@@ -84,6 +91,12 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
     setDiaSemana(1)
     removerAnexo()
     setErro(null)
+    setCriadoId(null)
+  }
+
+  function fechar() {
+    setAberto(false)
+    limpar()
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -96,38 +109,54 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
     }
 
     setEnviando(true)
+    let id = criadoId
     try {
-      const comunicado = await comunicacaoService.criar({
-        titulo,
-        descricao,
-        dataInicio: recorrente ? undefined : paraIsoLocal(periodo!.from!),
-        dataFim: recorrente ? undefined : paraIsoLocal(periodo!.to!),
-        recorrente,
-        diaSemana: recorrente ? diaSemana : undefined,
-      })
+      if (id === null) {
+        const comunicado = await comunicacaoService.criar({
+          titulo,
+          descricao,
+          dataInicio: recorrente ? undefined : paraIsoLocal(periodo!.from!),
+          dataFim: recorrente ? undefined : paraIsoLocal(periodo!.to!),
+          recorrente,
+          diaSemana: recorrente ? diaSemana : undefined,
+        })
+        id = comunicado.id
+      }
 
       if (anexo.arquivo) {
         setEnvio(0)
-        await comunicacaoService.enviarAnexo(comunicado.id, anexo.arquivo, setEnvio)
+        await comunicacaoService.enviarAnexo(id, anexo.arquivo, setEnvio)
       }
 
-      setAberto(false)
-      limpar()
+      fechar()
       onCriado?.()
     } catch (error) {
-      setErro(error instanceof Error ? error.message : 'Falha ao criar o comunicado.')
+      const motivo = error instanceof Error ? error.message : 'Falha ao criar o comunicado.'
+      setCriadoId(id)
+      setErro(
+        id === null
+          ? motivo
+          : `O comunicado foi criado, mas o anexo não foi enviado (${motivo}). Tente de novo, troque o arquivo ou feche para deixar sem anexo.`,
+      )
     } finally {
       setEnviando(false)
       setEnvio(null)
     }
   }
 
+  let rotuloBotao = 'Criar comunicado'
+  if (enviando) rotuloBotao = 'Enviando...'
+  else if (jaCriado) rotuloBotao = anexo.arquivo ? 'Enviar anexo de novo' : 'Concluir sem anexo'
+
   return (
     <Dialog
       open={aberto}
       onOpenChange={(valor) => {
-        setAberto(valor)
-        if (!valor) limpar()
+        if (valor) return setAberto(true)
+        // No meio do envio não fecha: o resultado chegaria com a tela já limpa.
+        if (enviando) return
+        fechar()
+        if (jaCriado) onCriado?.()
       }}
     >
       <DialogTrigger asChild>
@@ -155,6 +184,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
                   id="comunicado-titulo"
                   value={titulo}
                   onChange={(e) => setTitulo(e.target.value)}
+                  disabled={jaCriado}
                   required
                 />
               </div>
@@ -166,6 +196,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
                   className="min-h-24 rounded-md border border-input bg-background px-3 py-2 text-sm"
                   value={descricao}
                   onChange={(e) => setDescricao(e.target.value)}
+                  disabled={jaCriado}
                   required
                 />
               </div>
@@ -175,6 +206,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
                   type="checkbox"
                   checked={recorrente}
                   onChange={(e) => setRecorrente(e.target.checked)}
+                  disabled={jaCriado}
                   className="h-4 w-4 rounded border-input"
                 />
                 Repetir toda semana (sem período — fica no ar todo esse dia)
@@ -188,6 +220,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
                     className="h-9 rounded-md border border-input bg-background px-3 text-sm"
                     value={diaSemana}
                     onChange={(e) => setDiaSemana(Number(e.target.value) as DiaSemana)}
+                    disabled={jaCriado}
                   >
                     {Object.entries(DIAS_SEMANA_LABEL).map(([valor, label]) => (
                       <option key={valor} value={valor}>
@@ -237,6 +270,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
                     locale={ptBR}
                     selected={periodo}
                     onSelect={setPeriodo}
+                    disabled={jaCriado}
                     numberOfMonths={1}
                   />
                 </div>
@@ -248,7 +282,7 @@ export function NovoComunicadoDialog({ onCriado, className }: NovoComunicadoDial
 
           <DialogFooter>
             <Button type="submit" disabled={enviando || anexo.conversao !== null}>
-              {enviando ? 'Enviando...' : 'Criar comunicado'}
+              {rotuloBotao}
             </Button>
           </DialogFooter>
         </form>
