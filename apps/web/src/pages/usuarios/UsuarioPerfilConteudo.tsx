@@ -2,6 +2,8 @@ import { useState } from 'react'
 
 import { Card, CardContent } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
+import { Skeleton } from '@/components/ui/skeleton'
 import { AppLayout } from '@/features/app/components/AppLayout'
 import type { AppHeaderBreadcrumbItem } from '@/features/app/components/AppHeader'
 import { authService } from '@/features/auth/services'
@@ -34,6 +36,28 @@ interface UsuarioPerfilConteudoProps {
    * sobre si mesmo).
    */
   apenasContato?: boolean
+}
+
+/** Mesmo desenho do cabeçalho + dados do perfil, enquanto o usuário carrega. */
+function PerfilSkeleton() {
+  return (
+    <>
+      <div className="flex items-start gap-4">
+        <Skeleton className="h-24 w-24 rounded-xl" />
+        <div className="flex flex-col gap-2">
+          <Skeleton className="h-6 w-56 max-w-full" />
+          <Skeleton className="h-4 w-40 max-w-full" />
+          <Skeleton className="h-6 w-16 rounded-lg" />
+        </div>
+      </div>
+      <Separator />
+      <LinhasSkeleton
+        quantidade={14}
+        icone="h-9 w-9 rounded-lg"
+        className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2"
+      />
+    </>
+  )
 }
 
 /**
@@ -71,6 +95,8 @@ export function UsuarioPerfilConteudo({
   const podeEditar = apenasContato || podeEditarCompleto
   const [editando, setEditando] = useState(false)
   const [salvando, setSalvando] = useState(false)
+  // Editar o próprio contato gera atividade nova: muda a chave pra recarregar o card.
+  const [versaoAtividades, setVersaoAtividades] = useState(0)
   // Sempre começa oculto (sem persistência) — é a pessoa quem decide revelar
   // a cada visita ao perfil, nunca uma preferência lembrada. Mora aqui (não
   // em UsuarioPerfilInfo) porque o botão de olho fica no header, ao lado de
@@ -86,6 +112,7 @@ export function UsuarioPerfilConteudo({
           estadoCivilCodigo: input.estadoCivilCodigo,
         })
         await recarregar()
+        setVersaoAtividades((v) => v + 1)
       } else {
         await atualizarUsuario(input)
       }
@@ -97,56 +124,64 @@ export function UsuarioPerfilConteudo({
     }
   }
 
-  if (isLoading || !usuario) {
+  const carregando = isLoading && Boolean(usuarioId)
+
+  if (!carregando && !usuario) {
     return (
       <AppLayout title="Usuário" breadcrumbs={[...breadcrumbBase, { label: 'Usuário' }]}>
-        <p className="text-sm text-muted-foreground">
-          {error
-            ? error
-            : isLoading
-              ? 'Carregando usuário…'
-              : 'Usuário não encontrado.'}
-        </p>
+        <p className="text-sm text-muted-foreground">{error ?? 'Usuário não encontrado.'}</p>
       </AppLayout>
     )
   }
 
+  const usuarioCarregado = carregando ? null : usuario
+  const titulo = usuarioCarregado?.nome ?? 'Usuário'
+
   return (
-    <AppLayout title={usuario.nome} breadcrumbs={[...breadcrumbBase, { label: usuario.nome }]}>
+    <AppLayout title={titulo} breadcrumbs={[...breadcrumbBase, { label: titulo }]}>
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[1fr_360px]">
         <Card className="shadow-none">
           <CardContent className="flex flex-col gap-6 p-6">
-            <UsuarioPerfilHeader
-              usuario={usuario}
-              onUploadAvatar={atualizarAvatar}
-              onRemoverAvatar={removerAvatar}
-              onEditar={() => setEditando(true)}
-              podeEditar={podeEditar}
-              podePersonificar={podePersonificar}
-              onPersonificar={personificar}
-              exibirToggleSensivel={temCampoSensivel(usuario)}
-              mostrarSensivel={mostrarSensivel}
-              onToggleMostrarSensivel={() => setMostrarSensivel((v) => !v)}
-            />
-            <Separator />
-            <UsuarioPerfilInfo usuario={usuario} mostrarSensivel={mostrarSensivel} />
+            {usuarioCarregado ? (
+              <>
+                <UsuarioPerfilHeader
+                  usuario={usuarioCarregado}
+                  onUploadAvatar={atualizarAvatar}
+                  onRemoverAvatar={removerAvatar}
+                  onEditar={() => setEditando(true)}
+                  podeEditar={podeEditar}
+                  podePersonificar={podePersonificar}
+                  onPersonificar={personificar}
+                  exibirToggleSensivel={temCampoSensivel(usuarioCarregado)}
+                  mostrarSensivel={mostrarSensivel}
+                  onToggleMostrarSensivel={() => setMostrarSensivel((v) => !v)}
+                />
+                <Separator />
+                <UsuarioPerfilInfo usuario={usuarioCarregado} mostrarSensivel={mostrarSensivel} />
+              </>
+            ) : (
+              <PerfilSkeleton />
+            )}
           </CardContent>
         </Card>
 
-        <AtividadesRecentesCard usuarioId={usuario.id} />
+        {/* Fora da espera do usuário: as duas buscas saem juntas. */}
+        <AtividadesRecentesCard key={versaoAtividades} usuarioId={usuarioId} />
       </div>
 
-      <EditarUsuarioModal
-        usuario={editando ? usuario : null}
-        entidades={entidades}
-        setores={setores}
-        funcoes={funcoes}
-        papeis={papeis}
-        isSaving={salvando}
-        apenasContato={apenasContato}
-        onClose={() => setEditando(false)}
-        onSalvar={handleSalvarEdicao}
-      />
+      {usuarioCarregado && (
+        <EditarUsuarioModal
+          usuario={editando ? usuarioCarregado : null}
+          entidades={entidades}
+          setores={setores}
+          funcoes={funcoes}
+          papeis={papeis}
+          isSaving={salvando}
+          apenasContato={apenasContato}
+          onClose={() => setEditando(false)}
+          onSalvar={handleSalvarEdicao}
+        />
+      )}
     </AppLayout>
   )
 }
