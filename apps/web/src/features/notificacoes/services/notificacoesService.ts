@@ -38,17 +38,19 @@ export const notificacoesService = {
 
   /** Marca uma notificação como lida. */
   async marcarLida(id: string): Promise<void> {
-    await fetch(`${API_URL}/notificacoes/${id}/lida`, {
+    const response = await fetch(`${API_URL}/notificacoes/${id}/lida`, {
       method: 'PATCH',
       headers: authHeaders(),
     })
+    if (!response.ok) throw new Error('Falha ao marcar a notificação como lida')
   },
 
   /** Marca todas as notificações como lidas. */
   async marcarTodasLidas(): Promise<void> {
-    await fetch(`${API_URL}/notificacoes/marcar-todas-lidas`, {
+    const response = await fetch(`${API_URL}/notificacoes/marcar-todas-lidas`, {
       method: 'POST',
       headers: authHeaders(),
     })
+    if (!response.ok) throw new Error('Falha ao marcar as notificações como lidas')
   },
 }

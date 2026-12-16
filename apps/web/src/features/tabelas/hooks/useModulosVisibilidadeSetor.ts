@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import { toast } from '@/hooks/use-toast'
 import type { ModuloVisibilidadeSetor } from '@/features/tabelas/types'
 import { tabelasService } from '@/features/tabelas/services'
 
@@ -33,22 +34,30 @@ export function useModulosVisibilidadeSetor() {
 
   /** Liga/desliga a visibilidade de um módulo para um setor. */
   async function alternar(moduloCodigo: string, setorId: string, valor: boolean) {
-    const atualizado = await tabelasService.definirVisibilidadeModuloSetor(
-      moduloCodigo,
-      setorId,
-      valor,
-    )
+    function definir(visivel: boolean) {
+      setOverrides((lista) => {
+        const existe = lista.some(
+          (o) => o.moduloCodigo === moduloCodigo && o.setorId === setorId,
+        )
+        return existe
+          ? lista.map((o) =>
+              o.moduloCodigo === moduloCodigo && o.setorId === setorId ? { ...o, visivel } : o,
+            )
+          : [...lista, { moduloCodigo, setorId, setorNome: '', visivel }]
+      })
+    }
 
-    setOverrides((lista) => {
-      const existe = lista.some(
-        (o) => o.moduloCodigo === moduloCodigo && o.setorId === setorId,
-      )
-      return existe
-        ? lista.map((o) =>
-            o.moduloCodigo === moduloCodigo && o.setorId === setorId ? atualizado : o,
-          )
-        : [...lista, atualizado]
-    })
+    definir(valor)
+    try {
+      await tabelasService.definirVisibilidadeModuloSetor(moduloCodigo, setorId, valor)
+    } catch (erro) {
+      definir(!valor)
+      toast({
+        title: 'Não foi possível salvar a alteração',
+        description: erro instanceof Error ? erro.message : 'Tente de novo em instantes.',
+        variant: 'destructive',
+      })
+    }
   }
 
   return { overrides, isLoading, error, alternar }

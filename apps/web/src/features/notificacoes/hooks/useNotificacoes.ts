@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { toast } from '@/hooks/use-toast'
 import type { Notificacao } from '@/features/notificacoes/types'
 import { notificacoesService } from '@/features/notificacoes/services'
 import { assinarNotificacoes } from '@/features/notificacoes/lib/notificacaoStream'
@@ -69,23 +70,39 @@ export function useNotificacoes() {
     [notificacoes],
   )
 
-  /** Marca todas como lidas (API + estado local). */
-  async function marcarTodasComoLidas() {
-    await notificacoesService.marcarTodasLidas()
+  function definirLidas(ids: Set<string>, lida: boolean) {
     setNotificacoes((anteriores) =>
-      anteriores.map((n) => (n.lida ? n : { ...n, lida: true })),
+      anteriores.map((n) => (ids.has(n.id) ? { ...n, lida } : n)),
     )
+  }
+
+  /** Marca todas como lidas na hora; se a API falhar, desfaz e avisa. */
+  async function marcarTodasComoLidas() {
+    const ids = new Set(notificacoes.filter((n) => !n.lida).map((n) => n.id))
+    if (ids.size === 0) return
+    definirLidas(ids, true)
+    try {
+      await notificacoesService.marcarTodasLidas()
+    } catch {
+      definirLidas(ids, false)
+      toast({
+        title: 'Não foi possível marcar as notificações como lidas',
+        description: 'Tente de novo em instantes.',
+        variant: 'destructive',
+      })
+    }
   }
 
   /** Marca UMA como lida (ao clicar ou agir na notificação). */
   async function marcarComoLida(id: string) {
-    setNotificacoes((anteriores) =>
-      anteriores.map((n) => (n.id === id ? { ...n, lida: true } : n)),
-    )
+    if (notificacoes.find((n) => n.id === id)?.lida) return
+    const ids = new Set([id])
+    definirLidas(ids, true)
     try {
       await notificacoesService.marcarLida(id)
     } catch {
-      /* silencioso: o estado local já reflete a leitura */
+      // Sem aviso: foi efeito de um clique em outra ação. Volta a "não lida".
+      definirLidas(ids, false)
     }
   }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import { toast } from '@/hooks/use-toast'
 import type { ModuloVisibilidade } from '@/features/tabelas/types'
 import { tabelasService } from '@/features/tabelas/services'
 
@@ -8,8 +9,8 @@ import { tabelasService } from '@/features/tabelas/services'
  * exceções cadastradas (tabela esparsa — ausência de uma combinação módulo+
  * papel = visível e sem cadeado, defaults) e expõe `alternar` para ligar/
  * desligar uma célula da matriz — `visivel` (enxerga o módulo) ou
- * `liberadoAntecipado` (sem cadeado durante o lançamento beta) — atualizando
- * o estado local com a resposta da API ao concluir.
+ * `liberadoAntecipado` (sem cadeado durante o lançamento beta) — mudando na
+ * hora e voltando atrás, com aviso, se a API recusar.
  */
 export function useModulosVisibilidade() {
   const [overrides, setOverrides] = useState<ModuloVisibilidade[]>([])
@@ -39,21 +40,48 @@ export function useModulosVisibilidade() {
     campo: 'visivel' | 'liberadoAntecipado',
     valor: boolean,
   ) {
-    const atualizado =
-      campo === 'visivel'
-        ? await tabelasService.definirVisibilidadeModulo(moduloCodigo, roleId, valor)
-        : await tabelasService.definirLiberadoAntecipadoModulo(moduloCodigo, roleId, valor)
+    function definir(novoValor: boolean) {
+      setOverrides((lista) => {
+        const existe = lista.some(
+          (o) => o.moduloCodigo === moduloCodigo && o.roleId === roleId,
+        )
+        return existe
+          ? lista.map((o) =>
+              o.moduloCodigo === moduloCodigo && o.roleId === roleId
+                ? { ...o, [campo]: novoValor }
+                : o,
+            )
+          : [
+              ...lista,
+              {
+                moduloCodigo,
+                roleId,
+                roleCodigo: '',
+                roleNome: '',
+                // Padrões de quem não tem exceção cadastrada.
+                visivel: true,
+                liberadoAntecipado: false,
+                [campo]: novoValor,
+              },
+            ]
+      })
+    }
 
-    setOverrides((lista) => {
-      const existe = lista.some(
-        (o) => o.moduloCodigo === moduloCodigo && o.roleId === roleId,
-      )
-      return existe
-        ? lista.map((o) =>
-            o.moduloCodigo === moduloCodigo && o.roleId === roleId ? atualizado : o,
-          )
-        : [...lista, atualizado]
-    })
+    definir(valor)
+    try {
+      if (campo === 'visivel') {
+        await tabelasService.definirVisibilidadeModulo(moduloCodigo, roleId, valor)
+      } else {
+        await tabelasService.definirLiberadoAntecipadoModulo(moduloCodigo, roleId, valor)
+      }
+    } catch (erro) {
+      definir(!valor)
+      toast({
+        title: 'Não foi possível salvar a alteração',
+        description: erro instanceof Error ? erro.message : 'Tente de novo em instantes.',
+        variant: 'destructive',
+      })
+    }
   }
 
   return { overrides, isLoading, error, alternar }
