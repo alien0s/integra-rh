@@ -130,7 +130,7 @@ function AniversarioHojeView({ pessoa }: { pessoa: Aniversariante }) {
       </div>
       <p className="flex items-center gap-1.5 text-base font-medium">
         <img
-          src="/emojis/star-struck-3d.png"
+          src="/emojis/star-struck-3d.webp"
           alt="🤩"
           className="inline-block h-6 w-6 animate-emoji-bounce"
         />
