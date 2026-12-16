@@ -29,6 +29,12 @@ import { usuariosRoutes } from "./routes/usuarios.routes.js";
 /** Cookie que carrega o token entre as requisições da página de /reference. */
 const REFERENCE_TOKEN_COOKIE = "reference_token";
 
+/** Acima disso a requisição vira um aviso no log ("Requisição lenta"). */
+const REQUISICAO_LENTA_MS = 500;
+
+/** Conexão em tempo real, aberta por minutos de propósito — não é lentidão. */
+const ROTA_STREAM = "/notificacoes/stream";
+
 export function buildApp() {
   const config = getApiConfig();
   const app = Fastify({
@@ -230,6 +236,22 @@ export function buildApp() {
         );
       }
     }
+  });
+
+  // Procurar no log: pm2 logs integra-api | grep "Requisição lenta". Registra o
+  // padrão da rota (/usuarios/:id), sem ids nem query string.
+  app.addHook("onResponse", async (request, reply) => {
+    const rota = request.routeOptions.url;
+    if (reply.elapsedTime < REQUISICAO_LENTA_MS || rota === ROTA_STREAM) return;
+    request.log.warn(
+      {
+        metodo: request.method,
+        rota,
+        status: reply.statusCode,
+        duracaoMs: Math.round(reply.elapsedTime)
+      },
+      "Requisição lenta"
+    );
   });
 
   // Captura qualquer erro não tratado que escape de uma rota (ex.: um
