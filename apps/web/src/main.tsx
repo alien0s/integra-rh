@@ -20,3 +20,13 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     </ThemeProvider>
   </React.StrictMode>
 );
+
+// Só no site publicado, e depois que a página carregou: medir não pode atrasar
+// nada. Se falhar (ex.: versão nova publicada no meio), o sistema segue igual.
+if (import.meta.env.PROD) {
+  const iniciar = () => {
+    import("./lib/velocidade").then((m) => m.medirVelocidade()).catch(() => {});
+  };
+  if (document.readyState === "complete") iniciar();
+  else window.addEventListener("load", iniciar, { once: true });
+}

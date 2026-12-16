@@ -54,6 +54,16 @@ cp -r apps/web/dist/* /var/www/integra/
 pm2 restart integra-api
 ```
 
+## Velocidade dos usuários reais
+
+O site manda os tempos (LCP, INP, CLS e TTFB) pra API, que só escreve no log —
+sem identificar ninguém. Pra ver o resumo por página e aparelho:
+
+```bash
+pnpm --filter @erp/api velocidade        # últimos 7 dias
+pnpm --filter @erp/api velocidade 30     # últimos 30 dias
+```
+
 ## Arquivos
 
 - `ecosystem.config.cjs` (raiz do repo) — config do PM2 pra API.
