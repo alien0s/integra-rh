@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { extname } from "node:path";
 
 import type { FastifyInstance } from "fastify";
@@ -338,6 +338,17 @@ export async function comunicacaoRoutes(app: FastifyInstance) {
           podeAprovarOuRejeitar(request.user.papelCodigo!);
         if (!podeVer) {
           return reply.code(403).send({ message: "Sem permissão para ver este anexo." });
+        }
+
+        // O navegador guarda o anexo, mas sempre revalida aqui ("no-cache"):
+        // assim a permissão acima vale em toda leitura, e um 304 evita baixar
+        // a imagem de novo. Cada upload gera uma chave nova (UUID), então o
+        // hash dela identifica o conteúdo — trocar o anexo muda o ETag.
+        const etag = `"${createHash("sha256").update(comunicado.anexoUrl).digest("base64url")}"`;
+        reply.header("Cache-Control", "private, no-cache");
+        reply.header("ETag", etag);
+        if (request.headers["if-none-match"] === etag) {
+          return reply.code(304).send();
         }
 
         const { body, contentType } = await getObjectStream(comunicado.anexoUrl);
