@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { esquecerRequisicoesEmAndamento, requisicaoUnica } from '@/lib/requisicao-unica'
 import type {
   AdicionarUsuarioSetorInput,
   AtividadeUsuario,
@@ -78,17 +79,20 @@ export const usuariosService = {
   /**
    * Busca um usuário pelo id.
    */
-  async getUsuario(id: string): Promise<Usuario> {
-    const response = await fetch(`${API_URL}/usuarios/${id}`, {
-      headers: authHeaders(),
+  getUsuario(id: string): Promise<Usuario> {
+    // No próprio perfil, o menu lateral e a página pedem a mesma pessoa.
+    return requisicaoUnica(`usuario:${id}`, async () => {
+      const response = await fetch(`${API_URL}/usuarios/${id}`, {
+        headers: authHeaders(),
+      })
+
+      if (!response.ok) {
+        throw new Error('Falha ao buscar usuário')
+      }
+
+      const json = (await response.json()) as ApiResponse<Usuario>
+      return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
     })
-
-    if (!response.ok) {
-      throw new Error('Falha ao buscar usuário')
-    }
-
-    const json = (await response.json()) as ApiResponse<Usuario>
-    return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
   },
 
   /** Atividades recentes do usuário (ações que ele realizou no sistema). */
@@ -122,6 +126,7 @@ export const usuariosService = {
     if (!response.ok) {
       throw new Error('Falha ao enviar a foto')
     }
+    esquecerRequisicoesEmAndamento()
 
     const json = (await response.json()) as { url: string }
     // ?t=timestamp fura o cache do navegador para exibir a foto nova na hora
@@ -189,6 +194,7 @@ export const usuariosService = {
     if (!response.ok) {
       throw new Error('Falha ao remover a foto')
     }
+    esquecerRequisicoesEmAndamento()
   },
 
   /**
@@ -242,6 +248,7 @@ export const usuariosService = {
       } | null
       throw new Error(erro?.message ?? 'Falha ao atualizar usuário')
     }
+    esquecerRequisicoesEmAndamento()
 
     const json = (await response.json()) as ApiResponse<Usuario>
     return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }

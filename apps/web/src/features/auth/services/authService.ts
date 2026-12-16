@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { esquecerRequisicoesEmAndamento } from '@/lib/requisicao-unica'
 
 /**
  * Service de autenticação local (e-mail + senha, JWT).
@@ -125,6 +126,7 @@ export const authService = {
     if (!response.ok) {
       throw new Error(await extrairErro(response, 'Não foi possível salvar o perfil.'))
     }
+    esquecerRequisicoesEmAndamento()
   },
 
   /**
