@@ -28,6 +28,11 @@ function getTransporter(): Transporter {
     // nodemailer negocia sozinho quando secure=false e o servidor anuncia.
     secure: false,
     auth: { user: smtp.user, pass: smtp.password },
+    // Os padrões do nodemailer (2 min pra conectar, 10 min de socket parado)
+    // deixariam um envio preso por muito tempo com o SMTP fora do ar.
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 30_000,
   });
   return _transporter;
 }

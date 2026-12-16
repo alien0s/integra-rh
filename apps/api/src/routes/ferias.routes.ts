@@ -43,7 +43,7 @@ import {
   type EtapaFluxo,
   type FluxoPapelPorEtapa,
 } from "../lib/fluxoFeriasConfig.js";
-import { rodaComoUsuario } from "../lib/database.js";
+import { aposCommit, rodaComoUsuario } from "../lib/database.js";
 import { enviarEmail } from "../lib/email.js";
 import { emitirParaPapeis, emitirParaUsuario, emitirParaUsuarios } from "../lib/notificacoes.js";
 import {
@@ -580,11 +580,15 @@ export async function feriasRoutes(app: FastifyInstance) {
             referenciaTabela: "ferias_solicitacoes",
             referenciaId: request.params.id,
           });
-          await enviarEmail({
-            para: info.funcionarioEmail,
-            assunto: "Suas férias foram confirmadas",
-            texto: `Olá ${info.funcionarioNome},\n\nSuas férias foram confirmadas pelo Tesoureiro Assistente para o período ${info.periodo} (${info.dias} dia(s)).\n\nVeja os detalhes em ${getApiConfig().appUrl}/ferias.`,
-            destaqueHtml: DESTAQUE_FERIAS_CONFIRMADAS_HTML,
+          // Depois do commit e sem esperar: o SMTP não segura a resposta nem os
+          // locks da transação, e só sai e-mail do que foi mesmo gravado.
+          aposCommit(() => {
+            void enviarEmail({
+              para: info.funcionarioEmail,
+              assunto: "Suas férias foram confirmadas",
+              texto: `Olá ${info.funcionarioNome},\n\nSuas férias foram confirmadas pelo Tesoureiro Assistente para o período ${info.periodo} (${info.dias} dia(s)).\n\nVeja os detalhes em ${getApiConfig().appUrl}/ferias.`,
+              destaqueHtml: DESTAQUE_FERIAS_CONFIRMADAS_HTML,
+            });
           });
         }
 
