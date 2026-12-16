@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { AppLayout } from '@/features/app/components'
 import { PontoTable, PontoTableActions } from '@/features/ponto/components'
 import { usePonto } from '@/features/ponto/hooks'
@@ -39,9 +40,7 @@ export function PontoList() {
         <PontoTableActions search={search} onSearchChange={setSearch} />
 
         {isLoading ? (
-          <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-            Carregando registros…
-          </p>
+          <BlocosSkeleton quantidade={10} className="rounded-lg border p-4" />
         ) : (
           <PontoTable
             registros={registrosFiltrados}

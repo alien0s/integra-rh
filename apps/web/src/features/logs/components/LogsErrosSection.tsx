@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ArrowLeft, Info, RefreshCw, TriangleAlert } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -242,7 +243,7 @@ export function LogsErrosSection() {
         </CardHeader>
         <CardContent className="min-h-0 flex-1 overflow-hidden p-0">
           {isLoading ? (
-            <p className="p-6 text-center text-sm text-muted-foreground">Carregando…</p>
+            <BlocosSkeleton quantidade={14} className="h-full overflow-hidden px-4 py-2" blocoClassName="h-8 shrink-0" />
           ) : logs.length === 0 ? (
             <div className="flex flex-col items-center gap-2 p-10 text-center text-sm text-muted-foreground">
               <TriangleAlert className="h-6 w-6 opacity-60" />

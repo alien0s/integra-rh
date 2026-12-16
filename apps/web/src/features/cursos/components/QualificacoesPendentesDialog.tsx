@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import { BookOpen, ClipboardList, GraduationCap, Languages, Loader2, type LucideIcon } from 'lucide-react'
 
 import {
@@ -304,7 +305,12 @@ export function QualificacoesPendentesDialog() {
 
             <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
               {carregando ? (
-                <p className="text-sm text-muted-foreground">Carregando...</p>
+                <LinhasSkeleton
+                  quantidade={4}
+                  icone="h-9 w-9 rounded-lg"
+                  className="gap-2"
+                  linhaClassName="rounded-lg border p-3"
+                />
               ) : itens.length === 0 ? (
                 <p className="text-sm text-muted-foreground">Nada pendente no momento.</p>
               ) : (

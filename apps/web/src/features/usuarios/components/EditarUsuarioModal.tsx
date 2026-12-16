@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { AlertCircle, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -352,7 +353,7 @@ export function EditarUsuarioModal({
               <Label>Setores</Label>
               <div className="flex flex-col gap-2 rounded-md border p-3">
                 {carregandoSetores ? (
-                  <p className="text-sm text-muted-foreground">Carregando…</p>
+                  <BlocosSkeleton quantidade={1} blocoClassName="h-8 w-44" />
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {setoresSelecionados.map((setorId) => (

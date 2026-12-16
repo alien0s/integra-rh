@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import { ListChecks, Trash2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -104,7 +105,7 @@ export function AnunciosAtivosDialog({ onRemovido, className }: AnunciosAtivosDi
 
         <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
           {carregando ? (
-            <p className="text-sm text-muted-foreground">Carregando...</p>
+            <LinhasSkeleton quantidade={3} icone={null} className="gap-2" linhaClassName="min-h-[62px] rounded-lg border p-3" />
           ) : ativos.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nenhum anúncio ativo no momento.</p>
           ) : (

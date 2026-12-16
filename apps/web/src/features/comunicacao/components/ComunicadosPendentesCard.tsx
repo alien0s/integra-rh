@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { CircleCheckBig } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -106,7 +107,7 @@ export function ComunicadosPendentesCard() {
         {erro && <p className="text-sm text-destructive">{erro}</p>}
 
         {carregando ? (
-          <p className="text-sm text-muted-foreground">Carregando...</p>
+          <BlocosSkeleton quantidade={1} blocoClassName="h-5 w-72 max-w-full" />
         ) : pendentes.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nenhum comunicado aguardando aprovação.</p>
         ) : (

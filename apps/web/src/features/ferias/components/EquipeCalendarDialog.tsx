@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import { CalendarRange } from 'lucide-react'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -56,7 +57,7 @@ export function EquipeCalendarDialog() {
         </DialogHeader>
 
         {carregando ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">Carregando…</p>
+          <LinhasSkeleton quantidade={3} className="gap-2" linhaClassName="rounded-lg border p-3" />
         ) : erro ? (
           <p className="py-8 text-center text-sm text-destructive">{erro}</p>
         ) : equipe.length === 0 ? (

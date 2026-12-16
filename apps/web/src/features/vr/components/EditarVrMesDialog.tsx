@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ptBR } from 'date-fns/locale'
 import { Pencil } from 'lucide-react'
 
@@ -112,7 +113,7 @@ export function EditarVrMesDialog({ vrMes, onEditado }: EditarVrMesDialogProps) 
         </DialogHeader>
 
         {carregando ? (
-          <p className="p-4 text-sm text-muted-foreground">Carregando...</p>
+          <BlocosSkeleton quantidade={3} className="gap-4" blocoClassName="h-16 last:h-72" />
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">

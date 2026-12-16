@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ptBR } from 'date-fns/locale'
 import { ClipboardList, Plus, Trash2, X } from 'lucide-react'
 
@@ -489,7 +490,7 @@ export function LancamentosVrDialog({ vrMes, colaboradores, entidades }: Lancame
 
           <div className="max-h-48 overflow-y-auto rounded-md border">
             {carregando ? (
-              <p className="p-4 text-sm text-muted-foreground">Carregando...</p>
+              <BlocosSkeleton quantidade={5} className="p-2" blocoClassName="h-7" />
             ) : lancamentos.length === 0 ? (
               <p className="p-4 text-sm text-muted-foreground">
                 Nenhum lançamento encontrado.

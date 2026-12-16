@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ArrowLeft, BookOpen, Eye, GraduationCap, Languages, Loader2, type LucideIcon } from 'lucide-react'
 
 import {
@@ -260,9 +261,7 @@ export function DetalheQualificacaoConteudo({
       </DialogHeader>
 
       {carregando ? (
-        <div className="flex items-center justify-center py-10 text-muted-foreground">
-          <Loader2 className="h-5 w-5 animate-spin" />
-        </div>
+        <BlocosSkeleton quantidade={5} className="gap-4" blocoClassName="h-10" />
       ) : erro ? (
         <p className="py-6 text-center text-sm text-destructive">{erro}</p>
       ) : registro ? (

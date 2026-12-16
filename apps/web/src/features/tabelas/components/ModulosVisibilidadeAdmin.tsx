@@ -1,4 +1,5 @@
 import { MODULOS_SIDEBAR } from '@/features/app/components/AppSidebar'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { Switch } from '@/components/ui/switch'
 import {
   Table,
@@ -122,7 +123,11 @@ export function ModulosVisibilidadeAdmin({
     return <p className="py-6 text-center text-sm text-destructive">{error}</p>
   }
   if (isLoading) {
-    return <p className="py-6 text-center text-sm text-muted-foreground">Carregando…</p>
+    return (
+      <div className="flex flex-col gap-3 rounded-xl border bg-card p-6">
+        <BlocosSkeleton quantidade={10} blocoClassName="h-11" />
+      </div>
+    )
   }
 
   return (

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ComponentProps } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { format } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
 import { Landmark, Loader2, Trash2 } from 'lucide-react'
@@ -197,7 +198,11 @@ export function FeriadosAdmin() {
         {error ? (
           <p className="py-10 text-center text-sm text-destructive">{error}</p>
         ) : isLoading ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">Carregando…</p>
+          <BlocosSkeleton
+            quantidade={12}
+            className="grid grid-cols-1 gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            blocoClassName="h-56"
+          />
         ) : (
           <Calendar
             // Remonta ao trocar de ano para reposicionar em janeiro.

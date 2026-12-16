@@ -16,6 +16,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { useAtividadesUsuario } from '@/features/usuarios/hooks'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import type { AtividadeUsuario } from '@/features/usuarios/types'
 
 /** Ícone do card conforme o tipo da atividade (mesmo mapa das notificações). */
@@ -60,7 +61,12 @@ export function AtividadesRecentesCard({ usuarioId }: AtividadesRecentesCardProp
       </CardHeader>
       <CardContent className="p-0">
         {isLoading ? (
-          <p className="px-6 py-5 text-sm text-muted-foreground">Carregando…</p>
+          <LinhasSkeleton
+            quantidade={4}
+            icone="h-10 w-10 rounded-full"
+            className="divide-y"
+            linhaClassName="gap-4 px-6 py-5"
+          />
         ) : error ? (
           <p className="px-6 py-5 text-sm text-destructive">{error}</p>
         ) : atividades.length === 0 ? (

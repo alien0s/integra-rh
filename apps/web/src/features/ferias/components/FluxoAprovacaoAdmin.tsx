@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { AlertCircle, ArrowRight, Check, Info, Pencil, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -71,7 +72,7 @@ export function FluxoAprovacaoAdmin() {
     return <p className="py-6 text-center text-sm text-destructive">{erroPapeis ?? erroConfig}</p>
   }
   if (carregandoPapeis || carregandoConfig || !grupoSelecionado) {
-    return <p className="py-6 text-center text-sm text-muted-foreground">Carregando…</p>
+    return <BlocosSkeleton quantidade={4} className="gap-3" blocoClassName="h-20 rounded-lg" />
   }
 
   const overridesEtapa1 = config.filter((c) => c.grupo === grupoSelecionado && c.etapa === 'PENDENTE')

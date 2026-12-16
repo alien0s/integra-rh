@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ClipboardList, Download } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -167,7 +168,7 @@ export function TodosLancamentosDialog({ mostrarGrupo = false }: { mostrarGrupo?
 
         <div className="max-h-[28rem] overflow-y-auto rounded-md border">
           {carregando ? (
-            <p className="p-4 text-sm text-muted-foreground">Carregando...</p>
+            <BlocosSkeleton quantidade={12} className="p-2" blocoClassName="h-7" />
           ) : filtrados.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">Nenhum lançamento encontrado.</p>
           ) : (

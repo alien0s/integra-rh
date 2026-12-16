@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { Search } from 'lucide-react'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -72,7 +73,13 @@ function DetalheFuncionario({ usuarioId }: { usuarioId: string }) {
   const { data, isLoading } = useQualificacoesDeUsuario(usuarioId)
 
   if (isLoading || !data) {
-    return <p className="text-sm text-muted-foreground">Carregando…</p>
+    return (
+      <BlocosSkeleton
+        quantidade={2}
+        className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+        blocoClassName="h-40 rounded-xl"
+      />
+    )
   }
 
   const certificacoes = data.cursos.filter((item) => item.tipo === 'CERTIFICACAO')

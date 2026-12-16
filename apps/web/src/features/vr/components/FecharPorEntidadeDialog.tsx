@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { ChevronDown, Download, Eye, Lock, Unlock } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -162,7 +163,7 @@ export function FecharPorEntidadeDialog({
         </DialogHeader>
 
         {carregandoStatus ? (
-          <p className="p-4 text-sm text-muted-foreground">Carregando...</p>
+          <BlocosSkeleton quantidade={3} className="gap-4" blocoClassName="h-9 last:h-64" />
         ) : status.length === 0 ? (
           <p className="p-4 text-sm text-muted-foreground">
             Nenhuma entidade com colaborador ativo encontrada.

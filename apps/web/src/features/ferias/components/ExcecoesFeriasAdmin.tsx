@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import { Search } from 'lucide-react'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -50,7 +51,12 @@ export function ExcecoesFeriasAdmin() {
       {error ? (
         <p className="py-6 text-center text-sm text-destructive">{error}</p>
       ) : isLoading ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">Carregando…</p>
+        <LinhasSkeleton
+          quantidade={9}
+          icone="h-8 w-8 rounded-lg"
+          className="max-h-[60vh] divide-y overflow-hidden rounded-lg border"
+          linhaClassName="px-4 py-3"
+        />
       ) : filtradas.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
           {excecoes.length === 0

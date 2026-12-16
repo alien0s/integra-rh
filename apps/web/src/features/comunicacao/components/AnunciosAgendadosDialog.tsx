@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { LinhasSkeleton } from '@/components/lista-skeleton'
 import { CalendarClock, FileText, Trash2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -150,7 +151,7 @@ export function AnunciosAgendadosDialog({ onRemovido, className }: AnunciosAgend
 
         <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
           {carregando ? (
-            <p className="text-sm text-muted-foreground">Carregando...</p>
+            <LinhasSkeleton quantidade={3} icone="h-10 w-10 rounded-md" className="gap-2" linhaClassName="rounded-lg border p-3" />
           ) : agendados.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nenhum anúncio agendado no momento.</p>
           ) : (

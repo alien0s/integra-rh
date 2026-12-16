@@ -45,7 +45,16 @@ export function HomePage() {
       actions={<div className="hidden items-center gap-2 sm:flex">{botoesAnuncios()}</div>}
     >
       {isLoading || !data ? (
-        <Skeleton className="h-64 w-full" />
+        // Mesmas medidas do conteúdo real (carrossel, 2 cards e links), pra
+        // página não pular quando os dados chegam.
+        <div className="flex flex-col gap-6">
+          <Skeleton className="h-[420px] w-full rounded-xl sm:h-[520px]" />
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <Skeleton className="h-80 rounded-xl" />
+            <Skeleton className="h-80 rounded-xl" />
+          </div>
+          <Skeleton className="h-64 w-full rounded-xl" />
+        </div>
       ) : (
         <div className="flex flex-col gap-6">
           <div className="flex items-center gap-2 sm:hidden">{botoesAnuncios(true)}</div>

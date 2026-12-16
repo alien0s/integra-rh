@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
   TableBody,
@@ -37,6 +38,9 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { toast } from '@/hooks/use-toast'
+
+/** Linhas cinza mostradas enquanto a tabela carrega. */
+const LINHAS_SKELETON = 5
 
 /** Tipo de campo de uma coluna editável da tabela. */
 export type RegistroColumnType = 'text' | 'number' | 'select' | 'date'
@@ -385,11 +389,15 @@ export function RegistrosCard<
             ) : null}
 
             {isLoading ? (
-              <TableRow>
-                <TableCell colSpan={colSpanTotal} className="h-20 text-center text-sm text-muted-foreground">
-                  Carregando…
-                </TableCell>
-              </TableRow>
+              Array.from({ length: LINHAS_SKELETON }, (_, i) => (
+                <TableRow key={i} className="hover:bg-transparent">
+                  {Array.from({ length: colSpanTotal }, (_, coluna) => (
+                    <TableCell key={coluna}>
+                      <Skeleton className="h-7 w-full max-w-48" />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))
             ) : error ? (
               <TableRow>
                 <TableCell colSpan={colSpanTotal} className="h-20 text-center text-sm text-destructive">
