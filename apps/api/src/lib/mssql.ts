@@ -139,17 +139,26 @@ WHERE v_employee.entity_code IN (${ENTITY_CODES.join(",")})
   AND v_enrollment_employee_iud.id_person = @idPerson
 `;
 
-let _pool: mssql.ConnectionPool | null = null;
+let _pool: Promise<mssql.ConnectionPool> | null = null;
 
-/** Pool de conexão preguiçoso (espelha getDatabase() em database.ts). */
-async function getMssql(): Promise<mssql.ConnectionPool> {
-  if (_pool) {
-    return _pool;
-  }
+/**
+ * Pool de conexão preguiçoso (espelha getDatabase() em database.ts). Guarda a
+ * promessa, não o pool pronto: chamadas simultâneas na 1ª conexão dividem o
+ * mesmo pool em vez de abrir um cada. Se a conexão falhar, a próxima chamada
+ * tenta de novo.
+ */
+function getMssql(): Promise<mssql.ConnectionPool> {
+  _pool ??= conectarMssql().catch((error) => {
+    _pool = null;
+    throw error;
+  });
+  return _pool;
+}
 
+async function conectarMssql(): Promise<mssql.ConnectionPool> {
   const { mssql: config } = getApiConfig();
 
-  _pool = await new mssql.ConnectionPool({
+  const pool = new mssql.ConnectionPool({
     server: config.host,
     port: config.port,
     database: config.database,
@@ -159,9 +168,12 @@ async function getMssql(): Promise<mssql.ConnectionPool> {
       encrypt: false,
       trustServerCertificate: true,
     },
-  }).connect();
+    connectionTimeout: 5_000,
+  });
+  // Sem ouvinte, um erro numa conexão ociosa derrubaria o processo da API.
+  pool.on("error", (error) => console.error("[mssql] erro no pool do APS:", error));
 
-  return _pool;
+  return pool.connect();
 }
 
 /** Mantém só dígitos (ex.: "98101-0002" → "981010002"). */

@@ -62,6 +62,16 @@ export class LeituraIAError extends Error {
   }
 }
 
+/** Abaixo dos 60 s do nginx, pra quem pediu receber o motivo em vez de um 504. */
+const GEMINI_TIMEOUT_MS = 50_000;
+
+function traduzirTimeout(error: unknown): never {
+  if (error instanceof Error && error.name === "TimeoutError") {
+    throw new LeituraIAError("a IA demorou demais para responder. Tente de novo.");
+  }
+  throw error;
+}
+
 const PROMPT = `Você analisa um ÚNICO documento de qualificação profissional (diploma, histórico, certificado de curso/workshop, ou certificado de proficiência em idioma) enviado por um colaborador de uma empresa no Brasil.
 
 Classifique o documento em EXATAMENTE um destes tipos e preencha SÓ o campo correspondente (deixe os outros dois objetos como null):
@@ -205,14 +215,15 @@ export async function lerDocumentoQualificacao(
         temperature: 0,
       },
     }),
-  });
+    signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+  }).catch(traduzirTimeout);
 
   if (!resposta.ok) {
     const corpo = await resposta.text().catch(() => "");
     throw new LeituraIAError(`Gemini respondeu HTTP ${resposta.status}: ${corpo.slice(0, 500)}`);
   }
 
-  const payload = (await resposta.json()) as {
+  const payload = (await resposta.json().catch(traduzirTimeout)) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
   const texto = payload?.candidates?.[0]?.content?.parts?.[0]?.text;

@@ -1,3 +1,6 @@
+/** Limite de cada chamada ao Graph: ele nunca deve prender o login. */
+const GRAPH_TIMEOUT_MS = 5000;
+
 export interface MicrosoftUser {
   id: string;
   displayName: string;
@@ -13,6 +16,7 @@ export async function getMicrosoftUserInfo(accessToken: string): Promise<Microso
 
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -26,6 +30,7 @@ export async function getMicrosoftUserAvatar(accessToken: string): Promise<strin
   try {
     const response = await fetch('https://graph.microsoft.com/v1.0/me/photo/$value', {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
     });
 
     if (!response.ok) return null;

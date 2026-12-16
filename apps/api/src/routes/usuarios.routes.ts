@@ -431,7 +431,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
           return reply.code(400).send({ message: "A URL deve ser http(s)." });
         }
         try {
-          const resposta = await fetch(url);
+          const resposta = await fetch(url, { signal: AbortSignal.timeout(30_000) });
           if (!resposta.ok) {
             return reply.code(400).send({
               message: `Não foi possível baixar a planilha (HTTP ${resposta.status}).`,

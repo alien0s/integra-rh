@@ -16,6 +16,13 @@ export interface LdapAuthResult {
   avatarDataUri: string | null;
 }
 
+/**
+ * Limites do LDAP: o padrão do ldapjs é esperar pra sempre, então um AD que
+ * não responde deixava o login pendurado. Estourou → LdapUnavailableError (503).
+ */
+const LDAP_CONNECT_TIMEOUT_MS = 5_000;
+const LDAP_OPERACAO_TIMEOUT_MS = 10_000;
+
 function hasLdapConfig(config: ApiConfig["ldap"]) {
   return Boolean(
     config.url &&
@@ -72,13 +79,15 @@ export async function authenticateWithLdap(
     );
   }
 
-  const tlsOptions = { rejectUnauthorized: ldapConfig.tlsRejectUnauthorized };
+  const clientOptions: ldap.ClientOptions = {
+    url: ldapConfig.url,
+    tlsOptions: { rejectUnauthorized: ldapConfig.tlsRejectUnauthorized },
+    connectTimeout: LDAP_CONNECT_TIMEOUT_MS,
+    timeout: LDAP_OPERACAO_TIMEOUT_MS,
+  };
 
   return new Promise((resolve, reject) => {
-    const client = ldap.createClient({
-      url: ldapConfig.url,
-      tlsOptions
-    });
+    const client = ldap.createClient(clientOptions);
 
     client.on("error", (err) => {
       client.unbind((_) => {});
@@ -141,15 +150,27 @@ export async function authenticateWithLdap(
           // certa. userPrincipalName evita esse problema por ser só ASCII.
           const identidadeBind = userPrincipalName ?? userDn;
 
-          const userClient = ldap.createClient({ url: ldapConfig.url, tlsOptions });
+          const userClient = ldap.createClient(clientOptions);
 
-          userClient.on("error", () => {
+          userClient.on("error", (err) => {
             userClient.unbind((_) => {});
+            client.unbind(() => {});
+            reject(new LdapUnavailableError(`Erro no cliente LDAP: ${err.message}`));
           });
 
           userClient.bind(identidadeBind, password, (userBindErr) => {
             userClient.unbind((_) => {});
             client.unbind((_) => {});
+
+            // AD que caiu ou não respondeu a tempo não é senha errada.
+            if (
+              userBindErr?.name === "TimeoutError" ||
+              userBindErr?.name === "ConnectionError"
+            ) {
+              return reject(
+                new LdapUnavailableError(`Erro de bind no LDAP: ${userBindErr.message}`)
+              );
+            }
 
             if (userBindErr) {
               return resolve({ ok: false, avatarDataUri: null });
