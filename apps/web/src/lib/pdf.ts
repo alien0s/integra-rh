@@ -1,5 +1,5 @@
-import { jsPDF } from 'jspdf'
-import * as pdfjsLib from 'pdfjs-dist'
+import type { jsPDF as JsPdf } from 'jspdf'
+import type { PDFPageProxy } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
 /**
@@ -11,7 +11,15 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
  * não o texto/vetor em si.
  */
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+/** Baixa pdf.js e jsPDF (pesados) só quando há um PDF pra compactar. */
+async function carregarBibliotecas() {
+  const [pdfjsLib, { jsPDF }] = await Promise.all([
+    import('pdfjs-dist'),
+    import('jspdf'),
+  ])
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+  return { pdfjsLib, jsPDF }
+}
 
 interface PaginaRenderizada {
   canvas: HTMLCanvasElement
@@ -20,7 +28,7 @@ interface PaginaRenderizada {
 }
 
 async function renderizarPagina(
-  pagina: pdfjsLib.PDFPageProxy,
+  pagina: PDFPageProxy,
   escala: number,
 ): Promise<PaginaRenderizada> {
   const viewport = pagina.getViewport({ scale: escala })
@@ -37,7 +45,11 @@ async function renderizarPagina(
   return { canvas, larguraPt: base.width, alturaPt: base.height }
 }
 
-function montarPdf(paginas: PaginaRenderizada[], qualidade: number): Blob {
+function montarPdf(
+  jsPDF: typeof JsPdf,
+  paginas: PaginaRenderizada[],
+  qualidade: number,
+): Blob {
   const [primeira, ...resto] = paginas
   const doc = new jsPDF({
     unit: 'pt',
@@ -80,6 +92,7 @@ export async function comprimirPdf(
   arquivo: File,
   { maxBytes = 5 * 1024 * 1024 }: ComprimirPdfOptions = {},
 ): Promise<File> {
+  const { pdfjsLib, jsPDF } = await carregarBibliotecas()
   const bytes = await arquivo.arrayBuffer()
   const documento = await pdfjsLib.getDocument({ data: bytes }).promise
 
@@ -90,7 +103,7 @@ export async function comprimirPdf(
     }
 
     for (let qualidade = 0.85; qualidade >= 0.35; qualidade -= 0.15) {
-      const blob = montarPdf(paginas, qualidade)
+      const blob = montarPdf(jsPDF, paginas, qualidade)
       if (blob.size <= maxBytes) {
         return new File([blob], arquivo.name, { type: 'application/pdf' })
       }

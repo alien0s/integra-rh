@@ -1,12 +1,10 @@
-import { jsPDF } from 'jspdf'
-import { autoTable } from 'jspdf-autotable'
-import * as XLSX from 'xlsx'
-
 import type { Usuario } from '@/features/usuarios/types'
 
 /**
  * Geração de arquivos (Excel/PDF) com a lista de usuários.
  * Tabela simples: Nome, E-mail, Função, Setor e Telefone.
+ *
+ * As bibliotecas (pesadas) só são baixadas na hora de exportar.
  */
 
 const CABECALHO = ['Nome', 'E-mail', 'Função', 'Setor', 'Telefone']
@@ -23,7 +21,8 @@ function linhas(usuarios: Usuario[]): string[][] {
 }
 
 /** Gera e baixa uma planilha .xlsx com os usuários. */
-export function exportarUsuariosExcel(usuarios: Usuario[]) {
+export async function exportarUsuariosExcel(usuarios: Usuario[]): Promise<void> {
+  const XLSX = await import('xlsx')
   const dados = usuarios.map((u) => ({
     Nome: u.nome,
     'E-mail': u.email,
@@ -39,7 +38,11 @@ export function exportarUsuariosExcel(usuarios: Usuario[]) {
 }
 
 /** Gera e baixa um PDF com os usuários em tabela. */
-export function exportarUsuariosPdf(usuarios: Usuario[]) {
+export async function exportarUsuariosPdf(usuarios: Usuario[]): Promise<void> {
+  const [{ jsPDF }, { autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ])
   const doc = new jsPDF()
   doc.setFontSize(14)
   doc.text('Usuários', 14, 16)

@@ -22,6 +22,17 @@ export default defineConfig({
       "@rh/core": path.resolve(__dirname, "../../packages/rh-core/src")
     }
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // React num arquivo próprio: quase nunca muda, então continua no cache
+        // do navegador mesmo quando um deploy altera o código do app.
+        manualChunks: {
+          react: ["react", "react-dom", "react-dom/client", "react-router-dom"]
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     // Libera o Host "integra.aceam.org.br" pro dev server (e pro `vite

@@ -1,10 +1,19 @@
+import { lazy, Suspense } from 'react'
+
 import { Dialog, DialogContent } from '@/components/ui/dialog'
-import { DetalheQualificacaoConteudo } from './DetalheQualificacaoConteudo'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   fecharDetalheQualificacao,
   registrarDecisaoQualificacao,
   useDetalheQualificacaoEstado,
 } from '../lib/detalheQualificacaoStore'
+
+// Só baixa quando alguém abre um detalhe — este dialog está em toda tela.
+const DetalheQualificacaoConteudo = lazy(() =>
+  import('./DetalheQualificacaoConteudo').then((m) => ({
+    default: m.DetalheQualificacaoConteudo,
+  })),
+)
 
 /**
  * Dialog universal de detalhe de uma qualificação (formação acadêmica, curso/
@@ -34,15 +43,17 @@ export function DetalheQualificacaoDialog() {
     >
       <DialogContent className="sm:max-w-[520px]">
         {referenciaTabela && referenciaId && (
-          <DetalheQualificacaoConteudo
-            referenciaTabela={referenciaTabela}
-            referenciaId={referenciaId}
-            nomeFuncionario={nomeFuncionario}
-            onFechar={(decidiu) => {
-              if (decidiu) registrarDecisaoQualificacao()
-              fecharDetalheQualificacao()
-            }}
-          />
+          <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+            <DetalheQualificacaoConteudo
+              referenciaTabela={referenciaTabela}
+              referenciaId={referenciaId}
+              nomeFuncionario={nomeFuncionario}
+              onFechar={(decidiu) => {
+                if (decidiu) registrarDecisaoQualificacao()
+                fecharDetalheQualificacao()
+              }}
+            />
+          </Suspense>
         )}
       </DialogContent>
     </Dialog>

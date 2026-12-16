@@ -1,6 +1,3 @@
-import { jsPDF } from 'jspdf'
-import { autoTable } from 'jspdf-autotable'
-
 import type { SolicitacaoFerias } from '@/features/ferias/types'
 
 const CABECALHO = ['Nome', 'Período de férias']
@@ -27,11 +24,17 @@ function nomeDoMes(mesIso: string): string {
  * lista). `vaoEntrar` já vem ordenado por data de início (ver listVisaoGeral
  * no back), então o mês do primeiro item já é exatamente esse mês.
  */
-export function exportarMapaFeriasPdf(vaoEntrar: SolicitacaoFerias[]) {
+export async function exportarMapaFeriasPdf(vaoEntrar: SolicitacaoFerias[]): Promise<void> {
   if (vaoEntrar.length === 0) return
 
   const mesAlvo = mesDe(vaoEntrar[0].inicio)
   const doMes = vaoEntrar.filter((s) => mesDe(s.inicio) === mesAlvo)
+
+  // Bibliotecas pesadas: só são baixadas na hora de gerar o PDF.
+  const [{ jsPDF }, { autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ])
 
   const doc = new jsPDF()
   doc.setFontSize(14)

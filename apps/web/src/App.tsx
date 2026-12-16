@@ -1,3 +1,4 @@
+import { Suspense } from "react"
 import { Navigate, Route, Routes } from "react-router-dom"
 
 import { Toaster as SonnerToaster } from "sonner"
@@ -11,21 +12,53 @@ import {
   RequireLancamentoBeta,
   RedirectSeLogado,
 } from "@/features/auth"
-import { CursosPage } from "@/features/cursos"
-import { FeriasPage } from "@/features/ferias"
-import { LogsPage } from "@/features/logs"
-import { PontoPage } from "@/features/ponto"
-import { PresencaCultoPage } from "@/features/presenca-culto"
-import { ConfiguracoesPage } from "@/features/configuracoes"
-import { TabelasPage } from "@/features/tabelas"
-import { UsuariosPage } from "@/features/usuarios"
 import { LANDING_ROUTE } from "@/lib/auth"
-import { HomePage } from "@/features/home"
-import { MeuPerfil } from "@/pages/usuarios/MeuPerfil"
-import { UsuarioPerfil } from "@/pages/usuarios/UsuarioPerfil"
-import { VrPage } from "@/features/vr"
-import { DetalheQualificacaoDialog } from "@/features/cursos/components"
+import { lazyRota } from "@/lib/lazy-rota"
+import { ErroPaginaBoundary } from "@/components/erro-pagina-boundary"
+import { PaginaSkeleton } from "@/components/pagina-skeleton"
+// Direto do arquivo, não do barrel: o index de cursos/components traria todas
+// as telas e modais de Cursos pro JS inicial.
+import { DetalheQualificacaoDialog } from "@/features/cursos/components/DetalheQualificacaoDialog"
 import { VisualizadorArquivoDialog } from "@/features/visualizador-arquivo"
+
+// Cada página é um arquivo JS à parte, baixado só ao entrar na rota. O login
+// fica no JS inicial de propósito: é a primeira tela, separar só atrasaria.
+const HomePage = lazyRota(() =>
+  import("@/features/home").then((m) => ({ default: m.HomePage })),
+)
+const FeriasPage = lazyRota(() =>
+  import("@/features/ferias").then((m) => ({ default: m.FeriasPage })),
+)
+const PontoPage = lazyRota(() =>
+  import("@/features/ponto").then((m) => ({ default: m.PontoPage })),
+)
+const UsuariosPage = lazyRota(() =>
+  import("@/features/usuarios").then((m) => ({ default: m.UsuariosPage })),
+)
+const UsuarioPerfil = lazyRota(() =>
+  import("@/pages/usuarios/UsuarioPerfil").then((m) => ({ default: m.UsuarioPerfil })),
+)
+const MeuPerfil = lazyRota(() =>
+  import("@/pages/usuarios/MeuPerfil").then((m) => ({ default: m.MeuPerfil })),
+)
+const TabelasPage = lazyRota(() =>
+  import("@/features/tabelas").then((m) => ({ default: m.TabelasPage })),
+)
+const CursosPage = lazyRota(() =>
+  import("@/features/cursos").then((m) => ({ default: m.CursosPage })),
+)
+const VrPage = lazyRota(() =>
+  import("@/features/vr").then((m) => ({ default: m.VrPage })),
+)
+const PresencaCultoPage = lazyRota(() =>
+  import("@/features/presenca-culto").then((m) => ({ default: m.PresencaCultoPage })),
+)
+const ConfiguracoesPage = lazyRota(() =>
+  import("@/features/configuracoes").then((m) => ({ default: m.ConfiguracoesPage })),
+)
+const LogsPage = lazyRota(() =>
+  import("@/features/logs").then((m) => ({ default: m.LogsPage })),
+)
 
 /**
  * Rotas principais da aplicação web.
@@ -36,80 +69,86 @@ export function App() {
 
   return (
     <>
-      <Routes>
-        <Route
-          path="/login"
-          element={
-            <RedirectSeLogado>
-              <LoginPage />
-            </RedirectSeLogado>
-          }
-        />
+      {/* Um Suspense só, em volta das rotas: na 1ª carga mostra o skeleton; nas
+          navegações o React Router mantém a tela atual até a próxima chegar. */}
+      <ErroPaginaBoundary>
+        <Suspense fallback={<PaginaSkeleton />}>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <RedirectSeLogado>
+                  <LoginPage />
+                </RedirectSeLogado>
+              }
+            />
 
-        {/* Rotas protegidas */}
-        <Route element={<RequireAuth />}>
-          {/* Liberada a todo mundo (inclusive COLABORADOR) — sempre o próprio
-              usuário logado, nunca outra pessoa. Também é o destino do
-              redirect de módulo oculto/bloqueado (RequireModulo) e do
-              lançamento beta (RequireLancamentoBeta) — por isso fica FORA
-              desses guards, nunca pode virar uma rota bloqueada. */}
-          <Route path="/meu-perfil" element={<MeuPerfil />} />
+            {/* Rotas protegidas */}
+            <Route element={<RequireAuth />}>
+              {/* Liberada a todo mundo (inclusive COLABORADOR) — sempre o próprio
+                  usuário logado, nunca outra pessoa. Também é o destino do
+                  redirect de módulo oculto/bloqueado (RequireModulo) e do
+                  lançamento beta (RequireLancamentoBeta) — por isso fica FORA
+                  desses guards, nunca pode virar uma rota bloqueada. */}
+              <Route path="/meu-perfil" element={<MeuPerfil />} />
 
-          {/* Configurações não é um módulo do sidebar (sem moduloCodigo, não
-              entra na matriz "Visibilidade de módulos") — continua só com o
-              bloqueio geral do lançamento beta (ADMIN por enquanto). */}
-          <Route element={<RequireLancamentoBeta />}>
-            <Route path="/configuracoes" element={<ConfiguracoesPage />} />
-          </Route>
+              {/* Configurações não é um módulo do sidebar (sem moduloCodigo, não
+                  entra na matriz "Visibilidade de módulos") — continua só com o
+                  bloqueio geral do lançamento beta (ADMIN por enquanto). */}
+              <Route element={<RequireLancamentoBeta />}>
+                <Route path="/configuracoes" element={<ConfiguracoesPage />} />
+              </Route>
 
-          {/* Logs (diagnóstico de erros inesperados do backend) também não é
-              módulo do sidebar — ferramenta interna, só ADMIN, mesma regra
-              de /configuracoes acima. */}
-          <Route element={<RequireLancamentoBeta />}>
-            <Route path="/logs" element={<LogsPage />} />
-          </Route>
+              {/* Logs (diagnóstico de erros inesperados do backend) também não é
+                  módulo do sidebar — ferramenta interna, só ADMIN, mesma regra
+                  de /configuracoes acima. */}
+              <Route element={<RequireLancamentoBeta />}>
+                <Route path="/logs" element={<LogsPage />} />
+              </Route>
 
-          {/* Cada módulo do sidebar passa só por RequireModulo — já cobre
-              visibilidade (configurável em /tabelas) E o cadeado do
-              lançamento beta (liberação antecipada por papel, mesma tela). */}
-          <Route element={<RequireModulo moduloCodigo="home" />}>
-            <Route path="/home" element={<HomePage />} />
-          </Route>
+              {/* Cada módulo do sidebar passa só por RequireModulo — já cobre
+                  visibilidade (configurável em /tabelas) E o cadeado do
+                  lançamento beta (liberação antecipada por papel, mesma tela). */}
+              <Route element={<RequireModulo moduloCodigo="home" />}>
+                <Route path="/home" element={<HomePage />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="ferias" />}>
-            <Route path="/ferias" element={<FeriasPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="ferias" />}>
+                <Route path="/ferias" element={<FeriasPage />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="ponto" />}>
-            <Route path="/ponto" element={<PontoPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="ponto" />}>
+                <Route path="/ponto" element={<PontoPage />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="usuarios" />}>
-            <Route path="/usuarios" element={<UsuariosPage />} />
-            <Route path="/usuarios/:usuarioId" element={<UsuarioPerfil />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="usuarios" />}>
+                <Route path="/usuarios" element={<UsuariosPage />} />
+                <Route path="/usuarios/:usuarioId" element={<UsuarioPerfil />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="tabelas" />}>
-            <Route path="/tabelas" element={<TabelasPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="tabelas" />}>
+                <Route path="/tabelas" element={<TabelasPage />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="cursos" />}>
-            <Route path="/cursos" element={<CursosPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="cursos" />}>
+                <Route path="/cursos" element={<CursosPage />} />
+              </Route>
 
-          <Route element={<RequireModulo moduloCodigo="vr" />}>
-            <Route path="/vr" element={<VrPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="vr" />}>
+                <Route path="/vr" element={<VrPage />} />
+              </Route>
           
-          <Route element={<RequireModulo moduloCodigo="presenca_culto" />}>
-            <Route path="/presenca-culto" element={<PresencaCultoPage />} />
-          </Route>
+              <Route element={<RequireModulo moduloCodigo="presenca_culto" />}>
+                <Route path="/presenca-culto" element={<PresencaCultoPage />} />
+              </Route>
           
-        </Route>
+            </Route>
 
-        <Route path="/" element={<Navigate to={LANDING_ROUTE} replace />} />
-        <Route path="*" element={<Navigate to={LANDING_ROUTE} replace />} />
-      </Routes>
+            <Route path="/" element={<Navigate to={LANDING_ROUTE} replace />} />
+            <Route path="*" element={<Navigate to={LANDING_ROUTE} replace />} />
+          </Routes>
+        </Suspense>
+      </ErroPaginaBoundary>
       <Toaster />
       {/* Visualizador universal de arquivo (imagem/PDF) — montado uma vez
           aqui; qualquer módulo abre chamando abrirArquivo(), sem precisar de

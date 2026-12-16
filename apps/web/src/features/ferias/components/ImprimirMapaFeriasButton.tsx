@@ -26,7 +26,7 @@ export function ImprimirMapaFeriasButton() {
         })
         return
       }
-      exportarMapaFeriasPdf(vaoEntrar)
+      await exportarMapaFeriasPdf(vaoEntrar)
     } catch (error) {
       toast({
         title: 'Não foi possível gerar o mapa de férias',

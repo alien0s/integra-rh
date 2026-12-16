@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { toast } from '@/hooks/use-toast'
 import { useAuth } from '@/features/auth/context'
 import { AtribuirGerenteDialog } from '@/features/usuarios/components/AtribuirGerenteDialog'
 import { CriarUsuarioDialog } from '@/features/usuarios/components/CriarUsuarioDialog'
@@ -95,6 +96,18 @@ export function UsuariosTableActions({
   const [importarAberto, setImportarAberto] = useState(false)
   const [atribuirGerenteAberto, setAtribuirGerenteAberto] = useState(false)
   const [criarUsuarioAberto, setCriarUsuarioAberto] = useState(false)
+
+  async function exportar(gerar: (lista: Usuario[]) => Promise<void>) {
+    try {
+      await gerar(usuarios)
+    } catch {
+      toast({
+        title: 'Não foi possível exportar os usuários',
+        description: 'Verifique sua conexão e tente de novo.',
+        variant: 'destructive',
+      })
+    }
+  }
 
   function handleColumnVisibilityChange(
     column: UsuarioTableColumn,
@@ -217,11 +230,11 @@ export function UsuariosTableActions({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
-            <DropdownMenuItem onSelect={() => exportarUsuariosExcel(usuarios)}>
+            <DropdownMenuItem onSelect={() => exportar(exportarUsuariosExcel)}>
               <FileSpreadsheet className="h-4 w-4" />
               Arquivo Excel
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => exportarUsuariosPdf(usuarios)}>
+            <DropdownMenuItem onSelect={() => exportar(exportarUsuariosPdf)}>
               <FileText className="h-4 w-4" />
               PDF
             </DropdownMenuItem>
