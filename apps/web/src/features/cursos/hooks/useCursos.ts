@@ -31,30 +31,35 @@ export function useCursos() {
 
     // Minhas qualificações (aba Pessoal) — todo mundo pode ver as próprias,
     // independente de papel.
-    try {
-      const minhas = await cursosService.getMinhas()
-      setFormacoes(minhas.formacoes)
-      setCursos(minhas.cursos)
-      setIdiomas(minhas.idiomas)
-    } catch (error) {
-      console.error('Erro ao buscar suas qualificações', error)
+    async function carregarMinhas() {
+      try {
+        const minhas = await cursosService.getMinhas()
+        setFormacoes(minhas.formacoes)
+        setCursos(minhas.cursos)
+        setIdiomas(minhas.idiomas)
+      } catch (error) {
+        console.error('Erro ao buscar suas qualificações', error)
+      }
     }
 
     // Visão geral (resumo + funcionários) — só quem modera (RH/DP/Admin, ver
-    // PAPEIS_RH no backend). Busca à parte do bloco acima: um 403 aqui é
-    // esperado pra quem não modera, e não pode derrubar a aba Pessoal junto
-    // (por isso não está no mesmo Promise.all/try).
-    try {
-      const [resumoResp, funcionariosResp] = await Promise.all([
-        cursosService.getResumo(),
-        cursosService.getFuncionarios(),
-      ])
-      setResumo(resumoResp)
-      setFuncionarios(funcionariosResp)
-    } catch (error) {
-      console.error('Erro ao buscar dados da Visão geral', error)
+    // PAPEIS_RH no backend). Trata o próprio erro, à parte do bloco acima: um
+    // 403 aqui é esperado pra quem não modera, e não pode derrubar a aba
+    // Pessoal junto.
+    async function carregarVisaoGeral() {
+      try {
+        const [resumoResp, funcionariosResp] = await Promise.all([
+          cursosService.getResumo(),
+          cursosService.getFuncionarios(),
+        ])
+        setResumo(resumoResp)
+        setFuncionarios(funcionariosResp)
+      } catch (error) {
+        console.error('Erro ao buscar dados da Visão geral', error)
+      }
     }
 
+    await Promise.all([carregarMinhas(), carregarVisaoGeral()])
     setIsLoading(false)
   }, [])
 
