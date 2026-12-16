@@ -1,3 +1,5 @@
+import { memo } from 'react'
+
 import { MODULOS_SIDEBAR } from '@/features/app/components/AppSidebar'
 import { BlocosSkeleton } from '@/components/lista-skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -93,8 +95,11 @@ function MatrizModuloColuna<T>({
  * ADMIN sempre vê/acessa tudo sem cadeado, independente desta tela — a
  * coluna ADMIN aparece travada marcada nas matrizes por papel pra não
  * sugerir o contrário.
+ *
+ * `memo`: são ~500 switches, e a tela Tabelas renderiza de novo a cada troca
+ * de aba ou letra digitada em qualquer uma das outras abas.
  */
-export function ModulosVisibilidadeAdmin({
+export const ModulosVisibilidadeAdmin = memo(function ModulosVisibilidadeAdmin({
   papeis,
   setores,
 }: {
@@ -196,4 +201,4 @@ export function ModulosVisibilidadeAdmin({
       </div>
     </div>
   )
-}
+})
