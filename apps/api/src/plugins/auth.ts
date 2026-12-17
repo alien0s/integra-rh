@@ -100,7 +100,7 @@ export function exigirPapeis(...codigos: string[]) {
  * em lançamento restrito, exceto quem foi liberado antecipadamente pra
  * aquele módulo específico (`request.user.modulosBetaLiberados`, calculado
  * no login a partir de `modulos_visibilidade.liberado_antecipado` — ver
- * calcularModulosBetaLiberados em auth.routes.ts, configurável pelo ADMIN na
+ * calcularModulosBetaLiberados em lib/authUser.ts, configurável pelo ADMIN na
  * tela Tabelas). Espelha `moduloLiberadoNoBeta`
  * (apps/web/src/features/auth/lib/modulos.ts, mesmo nome de flag
  * `LANCAMENTO_BETA_ATIVO`), que já bloqueia a navegação no front pra quem

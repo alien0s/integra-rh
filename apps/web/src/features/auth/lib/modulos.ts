@@ -6,7 +6,7 @@ import type { AuthUsuario } from '@/features/auth/lib/token'
  * pelo guard de rota (RequireModulo, bloquear acesso direto por URL), fonte
  * única em vez das listas duplicadas que existiam antes (AppSidebar.tsx +
  * AuthGuards.tsx). `modulosRestritos` vem do JWT, calculado no login a partir
- * de modulos_visibilidade (ver calcularModulosRestritos em auth.routes.ts).
+ * de modulos_visibilidade (ver calcularModulosRestritos em lib/authUser.ts).
  *
  * ADMIN e modo dev (papelCodigo undefined) sempre liberados — mesma
  * convenção do backend (exigirPapeis() sempre libera ADMIN).
@@ -33,7 +33,7 @@ export const LANCAMENTO_BETA_ATIVO = true
  * beta — um único toggle por (módulo, papel): ligado (`liberadoAntecipado`
  * em `modulosBetaLiberados`, vindo do JWT) = sem cadeado; desligado (default)
  * = cadeado, "em desenvolvimento, abre em breve pra esse papel" (ver
- * calcularModulosBetaLiberados em auth.routes.ts, configurável pelo ADMIN na
+ * calcularModulosBetaLiberados em lib/authUser.ts, configurável pelo ADMIN na
  * tela Tabelas). Só importa pra quem já vê o módulo (`moduloLiberado`) — um
  * módulo oculto nem chega a ser filtrado por aqui.
  *

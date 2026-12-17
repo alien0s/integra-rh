@@ -615,7 +615,7 @@ export async function tabelasRoutes(app: FastifyInstance) {
 
   /* ── Visibilidade de módulos (sidebar + rota) por SETOR ────────────────
    * Combinada com a de papel acima por E lógico (ver calcularModulosRestritos
-   * em auth.routes.ts). Mesma convenção de acesso: leitura também ADMIN-only. */
+   * em lib/authUser.ts). Mesma convenção de acesso: leitura também ADMIN-only. */
 
   app.get<{ Reply: ApiListResponse<ModuloVisibilidadeSetorOverride> }>(
     "/tabelas/modulos-visibilidade-setor",

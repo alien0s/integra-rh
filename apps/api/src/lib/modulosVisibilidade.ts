@@ -78,7 +78,7 @@ export async function definirVisibilidade(
 /**
  * Códigos de módulo NEGADOS (visivel = FALSE) para um papel — usado no login
  * para gravar `modulosRestritos` no token (ver calcularModulosRestritos em
- * auth.routes.ts). Quem chama já pula ADMIN/modo dev antes de chegar aqui
+ * lib/authUser.ts). Quem chama já pula ADMIN/modo dev antes de chegar aqui
  * (mesma convenção de exigirPapeis() — ADMIN sempre livre).
  */
 export async function listModulosRestritosPorPapel(papelCodigo: string): Promise<string[]> {
@@ -125,7 +125,7 @@ export async function definirLiberadoAntecipado(
  * Códigos de módulo liberados ANTECIPADAMENTE (sem cadeado) para um papel
  * durante o lançamento beta — usado no login para gravar
  * `modulosBetaLiberados` no token (ver calcularModulosBetaLiberados em
- * auth.routes.ts). Quem chama já pula ADMIN/modo dev (mesma convenção de
+ * lib/authUser.ts). Quem chama já pula ADMIN/modo dev (mesma convenção de
  * listModulosRestritosPorPapel acima).
  */
 export async function listModulosBetaLiberadosPorPapel(papelCodigo: string): Promise<string[]> {
@@ -143,7 +143,7 @@ export async function listModulosBetaLiberadosPorPapel(papelCodigo: string): Pro
  * Visibilidade de módulos por SETOR (modulos_visibilidade_setor, ver
  * 049_modulos_visibilidade_setor.sql) — mesma semântica esparsa da matriz por
  * papel acima, combinada com ela por E lógico (ver calcularModulosRestritos
- * em auth.routes.ts: um módulo só é visível se o papel permitir E nenhum dos
+ * em lib/authUser.ts: um módulo só é visível se o papel permitir E nenhum dos
  * setores do usuário negar).
  * ────────────────────────────────────────────────────────────────────────── */
 
@@ -204,7 +204,7 @@ export async function definirVisibilidadeSetor(
 /**
  * Códigos de módulo NEGADOS (visivel = FALSE) pra algum dos setores
  * informados — usado no login pra gravar `modulosRestritos` no token (ver
- * calcularModulosRestritos em auth.routes.ts). Basta UM dos setores do
+ * calcularModulosRestritos em lib/authUser.ts). Basta UM dos setores do
  * usuário negar pra entrar na lista (E lógico com a visibilidade por papel:
  * qualquer restrição, de papel ou de setor, esconde o módulo).
  */

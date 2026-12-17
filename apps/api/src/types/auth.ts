@@ -22,7 +22,7 @@ export interface AuthUser {
   /**
    * Códigos de módulo (moduloCodigo no front, ver AppSidebar.tsx) que este
    * papel NÃO pode ver/acessar — calculado no login a partir da tabela
-   * modulos_visibilidade (ver calcularModulosRestritos em auth.routes.ts).
+   * modulos_visibilidade (ver calcularModulosRestritos em lib/authUser.ts).
    * ADMIN e modo dev (papelCodigo undefined) sempre [].
    */
   modulosRestritos?: string[];
@@ -30,7 +30,7 @@ export interface AuthUser {
    * Códigos de módulo liberados ANTECIPADAMENTE (sem cadeado) pra este papel
    * durante o lançamento beta — calculado no login a partir de
    * modulos_visibilidade.liberado_antecipado (ver
-   * calcularModulosBetaLiberados em auth.routes.ts). ADMIN e modo dev
+   * calcularModulosBetaLiberados em lib/authUser.ts). ADMIN e modo dev
    * (papelCodigo undefined) sempre liberados, independente desta lista.
    */
   modulosBetaLiberados?: string[];

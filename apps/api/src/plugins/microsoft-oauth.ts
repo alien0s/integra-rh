@@ -1,11 +1,11 @@
 import oauthPlugin, { type OAuth2Namespace } from '@fastify/oauth2';
 import type { FastifyInstance } from 'fastify';
 
+import { paraAuthUser } from '../lib/authUser.js';
 import { rodaComoUsuario } from '../lib/database.js';
 import { findOrCreateUser } from '../lib/usuarios.js';
 import { signAuthToken, verifyAuthToken } from '../lib/jwt.js';
 import { getMicrosoftUserAvatar, getMicrosoftUserInfo } from '../lib/microsoft.js';
-import type { AuthUser } from '../types/auth.js';
 import { getApiConfig } from './env.js';
 
 /**
@@ -127,7 +127,9 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
           getMicrosoftUserAvatar(accessToken),
         ]);
 
-        const email = msUser.mail ?? msUser.userPrincipalName;
+        // Minúsculo como nos outros logins: a Microsoft pode devolver com
+        // maiúsculas, e aí não acharia a pessoa e criaria um cadastro duplicado.
+        const email = (msUser.mail ?? msUser.userPrincipalName).trim().toLowerCase();
 
         const token = await rodaComoUsuario(USUARIO_SISTEMA_LOGIN, async () => {
           const dbUser = await findOrCreateUser({
@@ -136,17 +138,7 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
             avatarUrl: avatar ?? null,
           });
 
-          const authUser: AuthUser = {
-            id: dbUser.id,
-            email: dbUser.email,
-            nome: dbUser.nome,
-            avatar: dbUser.avatarUrl ?? undefined,
-            setor: dbUser.setor ?? undefined,
-            funcao: dbUser.funcao ?? undefined,
-            papelCodigo: dbUser.papelCodigo ?? undefined,
-          };
-
-          return signAuthToken(authUser);
+          return signAuthToken(await paraAuthUser(dbUser));
         });
 
         return reply
