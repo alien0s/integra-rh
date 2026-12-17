@@ -67,11 +67,11 @@ async function calcularModulosBetaLiberados(
 }
 
 /**
- * Monta o AuthUser do token a partir do usuário do banco. TODO login (AD,
- * senha local, Microsoft) passa por aqui — é o que garante as mesmas
+ * Monta o AuthUser do token a partir do usuário do banco. TODO login (AD
+ * e Microsoft) passa por aqui — é o que garante as mesmas
  * permissões qualquer que seja a porta de entrada, e que pessoa inativa não
- * entra por nenhuma. O erro também desfaz a transação do login (último acesso,
- * senha nova) e cancela a sincronização pós-login.
+ * entra por nenhuma. O erro também desfaz a transação do login (último
+ * acesso) e cancela a sincronização pós-login.
  */
 export async function paraAuthUser(user: AppUser): Promise<AuthUser> {
   if (!user.ativo) throw new UsuarioInativoError(user.email);

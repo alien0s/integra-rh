@@ -31,9 +31,6 @@ export interface AuthTokenResponse {
   user: AuthUser
 }
 
-/** Modo do login local: já tem senha (login) ou 1º acesso (criar-senha). */
-export type LoginMode = 'login' | 'criar-senha'
-
 /** Extrai a mensagem de erro do corpo ({ message }) ou usa um fallback. */
 async function extrairErro(response: Response, fallback: string) {
   try {
@@ -73,55 +70,6 @@ export const authService = {
       }
       return (await response.json()) as { token: string }
     })
-  },
-
-  /** Login do sistema (senha no banco): descobre se já tem senha ou é 1º acesso. */
-  async checkEmailLocal(email: string): Promise<LoginMode> {
-    const response = await fetch(`${API_URL}/auth/local/check-email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
-    })
-
-    if (!response.ok) {
-      throw new Error(await extrairErro(response, 'Não foi possível verificar o e-mail.'))
-    }
-
-    const { mode } = (await response.json()) as { mode: LoginMode }
-    return mode
-  },
-
-  /** Login do sistema (senha no banco). Retorna token + usuário. */
-  async loginLocal(email: string, password: string): Promise<AuthTokenResponse> {
-    const response = await fetch(`${API_URL}/auth/local/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    })
-
-    if (!response.ok) {
-      throw new Error(await extrairErro(response, 'Credenciais inválidas.'))
-    }
-
-    return (await response.json()) as AuthTokenResponse
-  },
-
-  /** 1º acesso do login do sistema: define a senha e já entra. */
-  async setPasswordLocal(input: {
-    email: string
-    password: string
-  }): Promise<AuthTokenResponse> {
-    const response = await fetch(`${API_URL}/auth/local/set-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    })
-
-    if (!response.ok) {
-      throw new Error(await extrairErro(response, 'Não foi possível criar a senha.'))
-    }
-
-    return (await response.json()) as AuthTokenResponse
   },
 
   /**

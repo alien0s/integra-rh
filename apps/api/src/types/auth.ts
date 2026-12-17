@@ -49,20 +49,6 @@ export interface LoginRequestBody {
   password: string;
 }
 
-export interface CheckEmailBody {
-  email: string;
-}
-
-export interface CheckEmailResponse {
-  /** 'login' = já tem senha; 'criar-senha' = 1º acesso, precisa definir. */
-  mode: "login" | "criar-senha";
-}
-
-export interface SetPasswordBody {
-  email: string;
-  password: string;
-}
-
 /** CPF não está aqui de propósito — só o sistema legado escreve CPF. */
 export interface UpdateMeuPerfilBody {
   telefone: string | null;

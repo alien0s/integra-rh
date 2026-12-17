@@ -38,21 +38,15 @@ const sincronizando = new Set<string>();
  * travada durante as consultas ao APS das etapas seguintes. Falha numa etapa
  * não impede as outras (log igual ao de antes).
  */
-export function agendarSyncLegado(
-  usuario: { id: string; email: string },
-  etapas = Object.keys(SYNCS_LOGIN) as SyncLogin[],
-): void {
-  aposCommit(() => void sincronizarAposLogin(usuario, etapas));
+function agendarSyncLegado(usuario: { id: string; email: string }): void {
+  aposCommit(() => void sincronizarAposLogin(usuario));
 }
 
-async function sincronizarAposLogin(
-  usuario: { id: string; email: string },
-  etapas: SyncLogin[],
-): Promise<void> {
+async function sincronizarAposLogin(usuario: { id: string; email: string }): Promise<void> {
   if (sincronizando.has(usuario.id)) return;
   sincronizando.add(usuario.id);
   try {
-    for (const etapa of etapas) {
+    for (const etapa of Object.keys(SYNCS_LOGIN) as SyncLogin[]) {
       await rodaComoUsuario(USUARIO_SISTEMA_SYNC, () =>
         comSavepoint<unknown>(() => SYNCS_LOGIN[etapa](usuario)),
       ).catch((error) => {
@@ -173,76 +167,6 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
   return user;
 }
 
-/* ──────────────────────────────────────────────────────────────────────────
- * Login local por e-mail + senha (temporário, até o Microsoft OAuth existir)
- * ────────────────────────────────────────────────────────────────────────── */
-
-/** Usuário com o hash da senha, para autenticação local. */
-export interface AppUserComSenha extends AppUser {
-  passwordHash: string | null;
-}
-
-/**
- * Busca um usuário pelo e-mail incluindo o hash da senha (login local).
- * Retorna null se o e-mail não existir.
- */
-export async function getUsuarioAuthPorEmail(
-  email: string,
-): Promise<AppUserComSenha | null> {
-  const sql = getDatabase();
-
-  const [user] = await sql<AppUserComSenha[]>`
-    SELECT u.id,
-           u.email,
-           u.nome,
-           u.avatar_url    AS "avatarUrl",
-           u.is_active     AS ativo,
-           s.nome          AS setor,
-           f.nome          AS funcao,
-           r.codigo        AS "papelCodigo",
-           u.password_hash AS "passwordHash"
-    FROM users u
-    LEFT JOIN setor      s ON s.id = u.setor_id
-    LEFT JOIN functions  f ON f.id = u.function_id
-    LEFT JOIN roles      r ON r.id = u.role_id
-    WHERE u.email = ${email}
-  `;
-
-  return user ?? null;
-}
-
-/** Define/atualiza o hash da senha de um usuário existente. */
-export async function definirSenhaUsuario(
-  userId: string,
-  passwordHash: string,
-): Promise<AppUser | null> {
-  const sql = getDatabase();
-
-  const atualizado = await sql`
-    UPDATE users
-    SET password_hash = ${passwordHash}, last_login_at = NOW()
-    WHERE id = ${userId}
-  `;
-
-  if (atualizado.count === 0) {
-    return null;
-  }
-
-  const [user] = await sql<AppUser[]>`
-    ${SELECT_APP_USER(sql)}
-    WHERE u.id = ${userId}
-  `;
-
-  return user;
-}
-
-/**
- * Cria um usuário no 1º acesso do login local (e-mail + senha).
- * Enriquecimento: busca o funcionário no banco legado (SQL Server) pelo e-mail
- * e, quando encontrado, usa o nome oficial + CPF + telefone. Se o legado não
- * retornar (desabilitado ou e-mail não encontrado), usa o nome informado na
- * tela. Entidade/setor/função (FKs) ficam para o RH/passo futuro.
- */
 /**
  * Reconhece o papel de acesso inicial a partir da função/cargo do funcionário
  * no legado (`legado.funcao`, vindo de v_employee.job_title_name — ver
@@ -264,8 +188,7 @@ function mapearFuncaoParaPapel(funcao: string | null | undefined): string {
 /**
  * Insere um usuário já enriquecido com os dados do banco legado (quando houver).
  * Papel resolvido a partir da função do legado — ver mapearFuncaoParaPapel().
- * Retorna o id criado. `passwordHash` = null no login LDAP/SSO (a credencial
- * não fica aqui).
+ * Retorna o id criado. A credencial não fica aqui (login só por LDAP/SSO).
  *
  * `codigo_aps_entidade` (users): código de matrícula do APS + código da
  * entidade combinados (ex.: "1119164122"), já vem pronto em
@@ -282,7 +205,6 @@ async function inserirUsuarioComLegado(
   input: {
     email: string;
     nome: string;
-    passwordHash: string | null;
     legado: FuncionarioLegado | null;
   },
 ): Promise<string> {
@@ -297,7 +219,7 @@ async function inserirUsuarioComLegado(
       data_admissao, data_nascimento, sexo, estado_civil_id,
       cidade, estado, pis,
       numero_banco, numero_conta, digito_conta,
-      password_hash, role_id, last_login_at, codigo_aps_entidade, codigo_aps
+      role_id, last_login_at, codigo_aps_entidade, codigo_aps
     )
     VALUES (
       (SELECT id FROM entities WHERE codigo_aps = ${entidadeCodigoAps} LIMIT 1),
@@ -306,7 +228,6 @@ async function inserirUsuarioComLegado(
       (SELECT id FROM estados_civis WHERE codigo = ${l?.estadoCivilCodigo ?? null}),
       ${l?.cidade ?? null}, ${l?.uf ?? null}, ${l?.pis ?? null},
       ${l?.numeroBanco ?? null}, ${l?.numeroConta ?? null}, ${l?.digitoConta ?? null},
-      ${input.passwordHash},
       (SELECT id FROM roles WHERE codigo = ${mapearFuncaoParaPapel(l?.funcao)}), NOW(),
       ${l?.codigoApsEntidade ?? null}, ${l?.codigoAps ?? null}
     )
@@ -317,8 +238,8 @@ async function inserirUsuarioComLegado(
 
 /**
  * Sincroniza o cadastro com o funcionário no legado (APS) — chamado em TODO
- * login (ver findOrCreateUser/findOrCreateUsuarioLocal abaixo e
- * /auth/local/login em auth.routes.ts), não só no 1º acesso. Compara o que já
+ * login (ver findOrCreateUser/findOrCreateUsuarioLocal abaixo), não só no
+ * 1º acesso. Compara o que já
  * está em `users` com o que o APS tem agora e corrige o que estiver
  * desatualizado (ex.: funcionário corrigiu o nome, mudou de estado civil,
  * cidade, conta bancária, função ou entidade no RH) — sem precisar de
@@ -480,34 +401,6 @@ export async function sincronizarDadosLegado(
   if (vaiPreencherTelefone) alterados.push("telefone");
   if (vaiPreencherEstadoCivil) alterados.push("estado civil");
   console.log(`[usuarios] dados de ${userId} sincronizados com o APS: ${alterados.join(", ")}`);
-}
-
-export async function criarUsuarioComSenha(input: {
-  email: string;
-  nome?: string;
-  passwordHash: string;
-}): Promise<AppUser> {
-  const sql = getDatabase();
-
-  const legado = await buscarFuncionarioLegado(input.email);
-  // Nome oficial vem do SQL Server; fallbacks: nome informado (se houver) ou o
-  // trecho antes do @ (o RH ajusta depois). users.nome é NOT NULL.
-  const nome =
-    legado?.nome ?? input.nome ?? input.email.split("@")[0] ?? input.email;
-
-  const id = await inserirUsuarioComLegado(sql, {
-    email: input.email,
-    nome,
-    passwordHash: input.passwordHash,
-    legado,
-  });
-
-  const [user] = await sql<AppUser[]>`
-    ${SELECT_APP_USER(sql)}
-    WHERE u.id = ${id}
-  `;
-
-  return user;
 }
 
 /**
@@ -1273,7 +1166,7 @@ export async function criarUsuarioImportado(input: {
  * Se o e-mail já existe em `users`: só atualiza setor_id + role_id (não mexe
  * no resto do cadastro, nem na entidade). Se não existe: cria um registro
  * mínimo — email, nome provisório (prefixo do e-mail, mesmo fallback usado
- * em criarUsuarioComSenha/findOrCreateUsuarioLocal), setor, papel GESTOR e
+ * em findOrCreateUsuarioLocal), setor, papel GESTOR e
  * a MESMA ENTIDADE de quem está criando (`criadoPorUserId`, o usuário
  * autenticado na rota). Os demais dados (cpf, telefone, nome oficial, etc.)
  * são preenchidos pelo APS no 1º login dessa pessoa, via
@@ -1382,20 +1275,14 @@ export async function criarUsuario(input: CriarUsuarioInput): Promise<UsuarioDet
 export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> {
   const sql = getDatabase();
 
-  const existente = await getUsuarioAuthPorEmail(email);
+  const [existente] = await sql<AppUser[]>`
+    ${SELECT_APP_USER(sql)}
+    WHERE u.email = ${email}
+  `;
   if (existente) {
     await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${existente.id}`;
     agendarSyncLegado({ id: existente.id, email });
-    return {
-      id: existente.id,
-      email: existente.email,
-      nome: existente.nome,
-      avatarUrl: existente.avatarUrl,
-      setor: existente.setor,
-      funcao: existente.funcao,
-      papelCodigo: existente.papelCodigo,
-      ativo: existente.ativo,
-    };
+    return existente;
   }
 
   const legado = await buscarFuncionarioLegado(email);
@@ -1404,7 +1291,6 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
   const id = await inserirUsuarioComLegado(sql, {
     email,
     nome,
-    passwordHash: null,
     legado,
   });
 

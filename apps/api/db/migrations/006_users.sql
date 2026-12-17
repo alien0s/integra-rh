@@ -1,6 +1,6 @@
 -- 006_users.sql
 -- Tabela central de usuários do ERP.
--- Login: LDAP/AD (principal), Microsoft OAuth (SSO) ou senha local (password_hash).
+-- Login: LDAP/AD (principal) ou Microsoft OAuth (SSO).
 -- Papel de acesso ÚNICO via role_id (FK roles). Vínculos org. (entidade/setor/
 -- função) e dados de RH são preenchidos pelo RH/legado depois, logo nullable.
 
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   CONSTRAINT email_must_be_adventistas
     CHECK (email LIKE '%@adventistas.org'),
   CONSTRAINT unique_email_per_entity UNIQUE (entity_id, email),
-  -- Hash scrypt para login local (formato scrypt:<salt>:<hash>). NULL = LDAP/SSO.
+  -- Sem uso: era do login por senha local, removido. Sempre NULL.
   password_hash TEXT,
 
   -- Informações básicas
@@ -94,9 +94,9 @@ CREATE INDEX idx_users_manager_id ON users(manager_id);
 CREATE INDEX idx_users_is_active ON users(is_active);
 
 -- Comentários
-COMMENT ON TABLE users IS 'Usuários do ERP (login via LDAP/AD, SSO Microsoft ou senha local).';
+COMMENT ON TABLE users IS 'Usuários do ERP (login via LDAP/AD ou SSO Microsoft).';
 COMMENT ON COLUMN users.role_id IS 'Papel/perfil de acesso (FK roles). Único por usuário.';
-COMMENT ON COLUMN users.password_hash IS 'Hash scrypt da senha (login local). NULL = usa LDAP/SSO.';
+COMMENT ON COLUMN users.password_hash IS 'Sem uso: era do login por senha local, removido. Sempre NULL.';
 COMMENT ON COLUMN users.sexo IS 'Sexo binário: 1 = masculino, 0 = feminino.';
 COMMENT ON COLUMN users.estado IS 'UF (sigla do estado, 2 letras).';
 COMMENT ON COLUMN users.pis IS 'PIS/PASEP — 11 dígitos, sem pontuação.';
@@ -154,8 +154,7 @@ COMMENT ON COLUMN users.tipo_funcionario IS 'Tipo de vínculo trabalhista (CLT):
 --     e excluir usuário (DELETE /usuarios/:usuarioId).
 --
 -- FLUXO DE LOGIN (1º acesso): `findOrCreateUsuarioLocal`/`findOrCreateUser`
--- (LDAP e Microsoft OAuth) e `definirSenhaUsuario` (login local) criam/
--- atualizam a PRÓPRIA linha de quem está logando — só que isso acontece
+-- (LDAP e Microsoft OAuth) criam/atualizam a PRÓPRIA linha de quem está logando — só que isso acontece
 -- ANTES de existir um JWT (é o processo que decide quem a pessoa é), então
 -- não tem como usar o id dela em `rodaComoUsuario`. Essas rotas rodam com a
 -- identidade "de sistema" (papel ADMIN), mesma convenção do cron job de
