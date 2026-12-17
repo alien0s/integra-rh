@@ -8,6 +8,7 @@ import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } fr
 
 import { checkDatabaseConnection } from "./lib/database.js";
 import { iniciarJobsComunicacao } from "./lib/comunicacao.cron.js";
+import { serializarRequisicao } from "./lib/logRequisicao.js";
 import { registrarErroDaRequisicao } from "./lib/logs.js";
 import { ensureBucket } from "./lib/storage.js";
 import { authPlugin, exigirPapeis } from "./plugins/auth.js";
@@ -38,7 +39,7 @@ const ROTA_STREAM = "/notificacoes/stream";
 export function buildApp() {
   const config = getApiConfig();
   const app = Fastify({
-    logger: true
+    logger: { serializers: { req: serializarRequisicao } }
   });
 
   app.register(cors, {

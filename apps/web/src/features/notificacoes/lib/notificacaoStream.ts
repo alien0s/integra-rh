@@ -1,8 +1,10 @@
 import { getToken } from '@/lib/auth'
 
+import { conectarEventos } from './eventosServidor'
+
 /**
- * Conexão SSE ÚNICA e compartilhada com `GET /notificacoes/stream` — um
- * EventSource por aba, não um por componente. Vários lugares precisam reagir
+ * Conexão SSE ÚNICA e compartilhada com `GET /notificacoes/stream` — uma por
+ * aba, não uma por componente. Vários lugares precisam reagir
  * em tempo real a "algo mudou" (o sino de notificações, o card de férias do
  * dashboard, etc.); todos assinam aqui em vez de abrir a própria conexão.
  *
@@ -16,27 +18,31 @@ import { getToken } from '@/lib/auth'
 
 type Ouvinte = () => void
 
-let conexao: EventSource | null = null
+/** Fecha a conexão aberta (null = nenhuma). */
+let fecharConexao: (() => void) | null = null
 const ouvintes = new Set<Ouvinte>()
 
 function garantirConexao(): void {
-  if (conexao) return
-  const token = getToken()
-  if (!token) return
+  if (fecharConexao || !getToken()) return
 
-  const es = new EventSource(
-    `/api/notificacoes/stream?token=${encodeURIComponent(token)}`,
-  )
-  es.addEventListener('notificacao', () => {
-    for (const ouvinte of ouvintes) ouvinte()
+  fecharConexao = conectarEventos({
+    url: '/api/notificacoes/stream',
+    obterToken: getToken,
+    aoReceber: (evento) => {
+      if (evento !== 'notificacao') return
+      for (const ouvinte of ouvintes) ouvinte()
+    },
+    // Libera pra próxima assinatura tentar de novo (ex.: depois de um novo login).
+    aoEncerrar: () => {
+      fecharConexao = null
+    },
   })
-  conexao = es
 }
 
 function fecharSeOcioso(): void {
-  if (ouvintes.size === 0 && conexao) {
-    conexao.close()
-    conexao = null
+  if (ouvintes.size === 0 && fecharConexao) {
+    fecharConexao()
+    fecharConexao = null
   }
 }
 

@@ -11,6 +11,7 @@ import {
 } from "../lib/notificacoes.js";
 import { registrarCliente } from "../lib/notificacoesStream.js";
 import { avaliarObrigacoesRecorrentes } from "../lib/obrigacoes.js";
+import { readBearerToken } from "../plugins/auth.js";
 import { getApiConfig } from "../plugins/env.js";
 import type { ApiListResponse } from "../types/api.js";
 
@@ -19,16 +20,17 @@ import type { ApiListResponse } from "../types/api.js";
  * próprio `request.user` — ninguém lê a caixa de outro.
  */
 export async function notificacoesRoutes(app: FastifyInstance) {
-  // Stream em TEMPO REAL (SSE). O EventSource do browser não manda header
-  // Authorization, então o token vem por query. Ao receber um evento, o cliente
-  // refaz o GET /notificacoes (e dispara os toasts das novas).
+  // Stream em TEMPO REAL (SSE). Ao receber um evento, o cliente refaz o GET
+  // /notificacoes (e dispara os toasts das novas). O token vem no header
+  // Authorization; `?token=` só continua aceito pra não derrubar abas abertas
+  // antes desta versão — pode sair depois que todas recarregarem.
   app.get<{ Querystring: { token?: string } }>(
     "/notificacoes/stream",
     { schema: { tags: ["Notificações"], summary: "Stream de notificações (SSE)" } },
     async (request, reply) => {
       let userId: string;
       if (getApiConfig().authEnabled) {
-        const token = request.query.token;
+        const token = readBearerToken(request) ?? request.query.token;
         if (!token) {
           return reply.code(401).send({ message: "Token não fornecido" });
         }

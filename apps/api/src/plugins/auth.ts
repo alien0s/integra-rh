@@ -11,7 +11,7 @@ const DEV_USER: AuthUser = {
   nome: "Usuário Dev (auth desativada)"
 };
 
-function readBearerToken(request: FastifyRequest) {
+export function readBearerToken(request: FastifyRequest) {
   const authorization = request.headers.authorization;
 
   if (!authorization?.startsWith("Bearer ")) {
