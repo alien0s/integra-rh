@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { rodaComoUsuario } from '../lib/database.js';
 import { findOrCreateUser } from '../lib/usuarios.js';
-import { signAuthToken } from '../lib/jwt.js';
+import { signAuthToken, verifyAuthToken } from '../lib/jwt.js';
 import { getMicrosoftUserAvatar, getMicrosoftUserInfo } from '../lib/microsoft.js';
 import type { AuthUser } from '../types/auth.js';
 import { getApiConfig } from './env.js';
@@ -15,6 +15,15 @@ import { getApiConfig } from './env.js';
  * db/migrations/006_users.sql.
  */
 const USUARIO_SISTEMA_LOGIN = { id: 'sistema:login-microsoft', papelCodigo: 'ADMIN' };
+
+/**
+ * Entrega do login ao front sem passar o token pela URL (onde ficaria no
+ * histórico do navegador e nos logs): o callback grava este cookie, que o
+ * JavaScript não lê e só vale por 1 minuto, e a tela de login o troca pelo
+ * token em POST /auth/microsoft/sessao, que já o apaga.
+ */
+const COOKIE_SESSAO = 'sso_sessao';
+const VALIDADE_COOKIE_S = 60;
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -48,6 +57,13 @@ function descreverErro(error: unknown): string {
 
 export async function microsoftOAuthPlugin(app: FastifyInstance) {
   const config = getApiConfig();
+  const opcoesCookie = {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'strict',
+    // Em HTTP puro o navegador descartaria um cookie "secure".
+    secure: config.frontendUrl.startsWith('https://'),
+  } as const;
 
   await app.register(oauthPlugin, {
     name: 'microsoftOAuth2',
@@ -97,7 +113,7 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
     {
       schema: {
         tags: ['Autenticação'],
-        summary: 'Callback do SSO Microsoft — troca o code por token e redireciona ao front',
+        summary: 'Callback do SSO Microsoft — troca o code por uma sessão e redireciona ao front',
       },
     },
     async (request, reply) => {
@@ -133,9 +149,9 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
           return signAuthToken(authUser);
         });
 
-        return reply.redirect(
-          `${config.frontendUrl}/login?token=${encodeURIComponent(token)}`,
-        );
+        return reply
+          .setCookie(COOKIE_SESSAO, token, { ...opcoesCookie, maxAge: VALIDADE_COOKIE_S })
+          .redirect(`${config.frontendUrl}/login?sso=ok`);
       } catch (error) {
         const motivo = descreverErro(error);
         request.log.error({ error }, `Falha no login Microsoft: ${motivo}`);
@@ -143,6 +159,32 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
           `${config.frontendUrl}/login?error=${encodeURIComponent(motivo)}`,
         );
       }
+    },
+  );
+
+  // Segunda metade do login: a tela de login chega aqui logo após o callback.
+  app.post<{ Reply: { token: string } | { message: string } }>(
+    '/auth/microsoft/sessao',
+    {
+      schema: {
+        tags: ['Autenticação'],
+        summary: 'Conclui o SSO Microsoft — troca o cookie do callback pelo token (uso único)',
+        security: [],
+      },
+    },
+    async (request, reply) => {
+      const token = request.cookies[COOKIE_SESSAO];
+      reply.clearCookie(COOKIE_SESSAO, opcoesCookie).header('Cache-Control', 'no-store');
+
+      try {
+        if (!token) throw new Error('Cookie ausente');
+        verifyAuthToken(token);
+      } catch {
+        return reply
+          .code(401)
+          .send({ message: 'O login com a Microsoft expirou. Entre novamente.' });
+      }
+      return reply.send({ token });
     },
   );
 }

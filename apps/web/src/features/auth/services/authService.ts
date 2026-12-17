@@ -1,5 +1,5 @@
 import { getToken } from '@/lib/auth'
-import { esquecerRequisicoesEmAndamento } from '@/lib/requisicao-unica'
+import { esquecerRequisicoesEmAndamento, requisicaoUnica } from '@/lib/requisicao-unica'
 
 /**
  * Service de autenticação local (e-mail + senha, JWT).
@@ -58,6 +58,21 @@ export const authService = {
     }
 
     return (await response.json()) as AuthTokenResponse
+  },
+
+  /**
+   * Conclui o SSO Microsoft: a API deixou a sessão num cookie que o JS não lê,
+   * de uso único. Por isso a busca é compartilhada — dois pedidos seguidos (o
+   * StrictMode monta a tela 2x em dev) fariam o segundo falhar.
+   */
+  concluirLoginMicrosoft(): Promise<{ token: string }> {
+    return requisicaoUnica('sessao-microsoft', async () => {
+      const response = await fetch(`${API_URL}/auth/microsoft/sessao`, { method: 'POST' })
+      if (!response.ok) {
+        throw new Error(await extrairErro(response, 'Não foi possível concluir o login com a Microsoft.'))
+      }
+      return (await response.json()) as { token: string }
+    })
   },
 
   /** Login do sistema (senha no banco): descobre se já tem senha ou é 1º acesso. */

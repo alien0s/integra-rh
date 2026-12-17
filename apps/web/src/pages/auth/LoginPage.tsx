@@ -4,12 +4,13 @@ import { useNavigate, useSearchParams } from "react-router-dom"
 import { AppLogo } from "@/features/app/components"
 import { LoginForm } from "@/features/auth/components"
 import { useAuth } from "@/features/auth/context"
+import { authService } from "@/features/auth/services"
 
 /**
  * Tela pública de autenticação do ERP.
  *
  * Após o fluxo OAuth2, a API redireciona de volta para cá com:
- * - ?token=<jwt>  → login OK: guarda o token e segue para /home
+ * - ?sso=ok       → login OK: troca o cookie da API pelo token e segue para /home
  * - ?error=<msg>  → falha: exibe o motivo exato como feedback
  */
 export function LoginPage() {
@@ -26,12 +27,19 @@ export function LoginPage() {
   }, [])
 
   useEffect(() => {
-    const token = searchParams.get("token")
     const err = searchParams.get("error")
 
-    if (token) {
-      entrar(token)
-      navigate("/home", { replace: true })
+    if (searchParams.get("sso")) {
+      authService
+        .concluirLoginMicrosoft()
+        .then(({ token }) => {
+          entrar(token)
+          navigate("/home", { replace: true })
+        })
+        .catch((erro: Error) => {
+          setError(erro.message)
+          setSearchParams({}, { replace: true })
+        })
       return
     }
 
