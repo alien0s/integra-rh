@@ -13,6 +13,7 @@ import {
   findOrCreateUsuarioLocal,
   getUsuarioAuthPorEmail,
   getUsuarioPorId,
+  UsuarioInativoError,
   updateUserAvatar,
   type AppUser,
   type UsuarioDetalhado,
@@ -414,6 +415,9 @@ export async function authRoutes(app: FastifyInstance) {
             .code(404)
             .send({ message: "Usuário original não encontrado" });
         }
+
+        // Devolve uma sessão nova: vale a mesma regra dos logins.
+        if (original.status === "Inativo") throw new UsuarioInativoError(original.email);
 
         const authUser = await paraAuthUserDeDetalhado(original);
         return { token: signAuthToken(authUser), user: authUser };

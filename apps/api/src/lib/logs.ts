@@ -123,7 +123,9 @@ export async function registrarErroDaRequisicao(
       stack: error.stack ?? null,
       usuarioId: request.user?.id ?? null,
       usuarioNome: request.user?.nome ?? null,
-      usuarioEmail: request.user?.email ?? null,
+      // Login recusado não tem sessão: o próprio erro diz quem tentou entrar.
+      usuarioEmail:
+        request.user?.email ?? (error as { usuarioEmail?: string }).usuarioEmail ?? null,
     });
   } catch (falhaAoLogar) {
     console.error("[logs] falha ao gravar log de erro:", falhaAoLogar);

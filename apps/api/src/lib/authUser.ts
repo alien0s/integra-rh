@@ -3,7 +3,7 @@ import {
   listModulosRestritosPorPapel,
   listModulosRestritosPorSetores,
 } from "./modulosVisibilidade.js";
-import type { AppUser, UsuarioDetalhado } from "./usuarios.js";
+import { UsuarioInativoError, type AppUser, type UsuarioDetalhado } from "./usuarios.js";
 import { listUsuarioSetores } from "./usuarioSetores.js";
 import type { AuthUser } from "../types/auth.js";
 
@@ -69,9 +69,13 @@ async function calcularModulosBetaLiberados(
 /**
  * Monta o AuthUser do token a partir do usuário do banco. TODO login (AD,
  * senha local, Microsoft) passa por aqui — é o que garante as mesmas
- * permissões qualquer que seja a porta de entrada.
+ * permissões qualquer que seja a porta de entrada, e que pessoa inativa não
+ * entra por nenhuma. O erro também desfaz a transação do login (último acesso,
+ * senha nova) e cancela a sincronização pós-login.
  */
 export async function paraAuthUser(user: AppUser): Promise<AuthUser> {
+  if (!user.ativo) throw new UsuarioInativoError(user.email);
+
   const papelCodigo = user.papelCodigo ?? undefined;
   return {
     id: user.id,

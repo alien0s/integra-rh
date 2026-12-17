@@ -74,6 +74,22 @@ export interface AppUser {
   avatarUrl: string | null;
   setor: string | null;
   funcao: string | null;
+  /** FALSE = desligado: não entra por nenhum login (ver paraAuthUser em authUser.ts). */
+  ativo: boolean;
+}
+
+/** Login recusado porque a pessoa está inativa no sistema (users.is_active = FALSE). */
+export class UsuarioInativoError extends Error {
+  readonly statusCode = 403;
+  readonly code = "USUARIO_INATIVO";
+  /** Quem tentou entrar, para o log de erros (ainda não há sessão nesse ponto). */
+  readonly usuarioEmail: string;
+
+  constructor(usuarioEmail: string) {
+    super("Seu acesso está inativo. Procure o RH.");
+    this.name = "UsuarioInativoError";
+    this.usuarioEmail = usuarioEmail;
+  }
 }
 
 /** Dados vindos do Microsoft Graph durante o login SSO. */
@@ -89,6 +105,7 @@ const SELECT_APP_USER = (sql: ReturnType<typeof postgres>) => sql`
          u.email,
          u.nome,
          u.avatar_url AS "avatarUrl",
+         u.is_active  AS ativo,
          s.nome       AS setor,
          f.nome       AS funcao,
          r.codigo     AS "papelCodigo"
@@ -179,6 +196,7 @@ export async function getUsuarioAuthPorEmail(
            u.email,
            u.nome,
            u.avatar_url    AS "avatarUrl",
+           u.is_active     AS ativo,
            s.nome          AS setor,
            f.nome          AS funcao,
            r.codigo        AS "papelCodigo",
@@ -1376,6 +1394,7 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
       setor: existente.setor,
       funcao: existente.funcao,
       papelCodigo: existente.papelCodigo,
+      ativo: existente.ativo,
     };
   }
 
