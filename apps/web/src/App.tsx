@@ -21,43 +21,55 @@ import { PaginaSkeleton } from "@/components/pagina-skeleton"
 import { DetalheQualificacaoDialog } from "@/features/cursos/components/DetalheQualificacaoDialog"
 import { VisualizadorArquivoDialog } from "@/features/visualizador-arquivo"
 
-// Cada página é um arquivo JS à parte, baixado só ao entrar na rota. O login
+// Cada página é um arquivo JS à parte. O caminho no fim permite baixá-la
+// antes do clique (ver precarregarRotasQuandoOcioso no AppSidebar). O login
 // fica no JS inicial de propósito: é a primeira tela, separar só atrasaria.
 const HomePage = lazyRota(() =>
   import("@/features/home").then((m) => ({ default: m.HomePage })),
+  "/home",
 )
 const FeriasPage = lazyRota(() =>
   import("@/features/ferias").then((m) => ({ default: m.FeriasPage })),
+  "/ferias",
 )
 const PontoPage = lazyRota(() =>
   import("@/features/ponto").then((m) => ({ default: m.PontoPage })),
+  "/ponto",
 )
 const UsuariosPage = lazyRota(() =>
   import("@/features/usuarios").then((m) => ({ default: m.UsuariosPage })),
+  "/usuarios",
 )
 const UsuarioPerfil = lazyRota(() =>
   import("@/pages/usuarios/UsuarioPerfil").then((m) => ({ default: m.UsuarioPerfil })),
 )
 const MeuPerfil = lazyRota(() =>
   import("@/pages/usuarios/MeuPerfil").then((m) => ({ default: m.MeuPerfil })),
+  "/meu-perfil",
 )
 const TabelasPage = lazyRota(() =>
   import("@/features/tabelas").then((m) => ({ default: m.TabelasPage })),
+  "/tabelas",
 )
 const CursosPage = lazyRota(() =>
   import("@/features/cursos").then((m) => ({ default: m.CursosPage })),
+  "/cursos",
 )
 const VrPage = lazyRota(() =>
   import("@/features/vr").then((m) => ({ default: m.VrPage })),
+  "/vr",
 )
 const PresencaCultoPage = lazyRota(() =>
   import("@/features/presenca-culto").then((m) => ({ default: m.PresencaCultoPage })),
+  "/presenca-culto",
 )
 const ConfiguracoesPage = lazyRota(() =>
   import("@/features/configuracoes").then((m) => ({ default: m.ConfiguracoesPage })),
+  "/configuracoes",
 )
 const LogsPage = lazyRota(() =>
   import("@/features/logs").then((m) => ({ default: m.LogsPage })),
+  "/logs",
 )
 
 /**

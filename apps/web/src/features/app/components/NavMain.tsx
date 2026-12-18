@@ -1,6 +1,8 @@
 import { Link, useLocation } from "react-router-dom"
 import { Lock, type LucideIcon } from "lucide-react"
 
+import { precarregarRota } from "@/lib/lazy-rota"
+
 import {
   SidebarGroup,
   SidebarMenu,
@@ -64,7 +66,18 @@ export function NavMain({ items }: NavMainProps) {
               disabled={item.locked}
               className="data-[active=true]:transition-none text-sidebar-foreground hover:text-sidebar-accent-foreground data-[active=true]:bg-blue-600 data-[active=true]:hover:bg-blue-600 data-[active=true]:text-white data-[active=true]:hover:text-white data-[active=true]:[&_svg]:text-white [&_svg]:text-sidebar-foreground"
             >
-              {item.locked ? conteudo : <Link to={item.url}>{conteudo}</Link>}
+              {item.locked ? (
+                conteudo
+              ) : (
+                // Começa a baixar a página já na intenção do clique.
+                <Link
+                  to={item.url}
+                  onPointerEnter={() => void precarregarRota(item.url)}
+                  onFocus={() => void precarregarRota(item.url)}
+                >
+                  {conteudo}
+                </Link>
+              )}
             </SidebarMenuButton>
           )
 

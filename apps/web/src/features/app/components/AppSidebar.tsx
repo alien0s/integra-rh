@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react"
+import { useEffect, type ComponentProps } from "react"
 import {
   Bug,
   Church,
@@ -26,6 +26,7 @@ import { NavMain, type NavMainItem } from "@/features/app/components/NavMain"
 import { NavUser } from "@/features/app/components/NavUser"
 import { useAuth } from "@/features/auth/context"
 import { moduloLiberado, moduloLiberadoNoBeta } from "@/features/auth/lib/modulos"
+import { precarregarRotasQuandoOcioso } from "@/lib/lazy-rota"
 
 
 const sidebarData = {
@@ -112,6 +113,16 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
   if (usuario?.papelCodigo === "ADMIN") {
     navMain.push({ title: "Logs", url: "/logs", icon: Bug, locked: false })
   }
+
+  // Baixa em segundo plano as páginas do menu, para a 1ª visita a cada uma
+  // não esperar o download. Cada página só é baixada uma vez por aba.
+  const paginasDoMenu = navMain
+    .filter((item) => !item.locked)
+    .map((item) => item.url)
+    .join(" ")
+  useEffect(() => {
+    precarregarRotasQuandoOcioso([...paginasDoMenu.split(" "), "/meu-perfil"])
+  }, [paginasDoMenu])
 
   return (
     <Sidebar
