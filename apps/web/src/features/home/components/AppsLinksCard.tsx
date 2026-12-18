@@ -1,74 +1,158 @@
-import { Car, Church, HandCoins, Landmark, LayoutGrid, type LucideIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { LayoutGrid, Search } from 'lucide-react'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 
-interface AppLink {
-  nome: string
-  descricao: string
-  url: string
-  icon: LucideIcon
-  iconClasse: string
+import { SETORES_CENTRAL, TOTAL_APPS, type AppCentral, type SetorCentral } from './centralAplicativos'
+
+/** Tira acento e deixa minúsculo, pra busca achar "educacao" em "Educação". */
+function normalizar(texto: string) {
+  return texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
-const APPS: AppLink[] = [
-  {
-    nome: 'Presença no Culto',
-    descricao: 'Registro de frequência',
-    url: 'https://apps.powerapps.com/play/e/9f4ae611-d59c-ec5f-9fcd-658c9cc3fce6/a/9ce75f0d-e9da-43ec-91a8-0f92364e9db4?tenantId=01ee7ae0-42ba-41a5-bb7b-8d4af8db7f07&hint=9ce25b19-136d-4776-b54a-5103c60c0d88&sourcetime=1789478234115',
-    icon: Church,
-    iconClasse: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900/50 dark:text-indigo-400',
-  },
-  {
-    nome: 'Subvenção',
-    descricao: 'Solicitações e acompanhamento',
-    url: 'https://apps.powerapps.com/play/e/9f4ae611-d59c-ec5f-9fcd-658c9cc3fce6/a/c975dc19-02fb-4116-b70a-07f349306516?tenantId=01ee7ae0-42ba-41a5-bb7b-8d4af8db7f07&hint=c10f5dc7-fd25-4932-ac23-4c6ea995c8dc&sourcetime=1789478249661',
-    icon: HandCoins,
-    iconClasse: 'bg-amber-100 text-amber-600 dark:bg-amber-900/50 dark:text-amber-400',
-  },
-  {
-    nome: 'Tesouraria de Igrejas e Auditoria',
-    descricao: 'Prestação de contas',
-    url: 'https://apps.powerapps.com/play/e/9f4ae611-d59c-ec5f-9fcd-658c9cc3fce6/a/68ba4f44-c7e8-4570-afd5-25cb00a6baa9?tenantId=01ee7ae0-42ba-41a5-bb7b-8d4af8db7f07&sourcetime=1789478282753',
-    icon: Landmark,
-    iconClasse: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/50 dark:text-emerald-400',
-  },
-  {
-    nome: 'Veículos',
-    descricao: 'Reserva e controle de frota',
-    url: 'https://apps.powerapps.com/play/e/9f4ae611-d59c-ec5f-9fcd-658c9cc3fce6/a/4234c8ff-7087-49e1-ae89-f796f29abe58?tenantId=01ee7ae0-42ba-41a5-bb7b-8d4af8db7f07&hint=75599a0e-d7fc-4af3-b91c-8379f2e8fe7d&sourcetime=1789478312581',
-    icon: Car,
-    iconClasse: 'bg-sky-100 text-sky-600 dark:bg-sky-900/50 dark:text-sky-400',
-  },
-]
+function AppTile({ app, setor }: { app: AppCentral; setor: SetorCentral }) {
+  const [logoQuebrada, setLogoQuebrada] = useState(false)
+  const Icon = app.icon
+  const usaLogo = !!app.logo && !logoQuebrada
 
-/** Atalhos pros sistemas Power Apps da organização (Central de Aplicativos). */
-export function AppsLinksCard() {
   return (
-    <Card className="md:h-80 shadow-none">
-      <CardHeader className="flex flex-row items-center gap-2 pb-2">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-          <LayoutGrid className="h-5 w-5" />
+    <a
+      href={app.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="group flex flex-col items-center gap-2 rounded-xl border bg-card p-4 text-center transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-muted/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <div
+        className={cn(
+          'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl',
+          usaLogo ? 'border bg-white p-1.5' : !app.corMarca && setor.cor,
+        )}
+        style={!usaLogo && app.corMarca ? { backgroundColor: app.corMarca } : undefined}
+      >
+        {usaLogo ? (
+          <img
+            src={app.logo}
+            alt=""
+            loading="lazy"
+            className="h-full w-full object-contain"
+            onError={() => setLogoQuebrada(true)}
+          />
+        ) : (
+          <Icon className={cn('h-6 w-6', app.corMarca && 'text-white')} />
+        )}
+      </div>
+      <div className="grid min-w-0 max-w-full gap-0.5">
+        <span className="line-clamp-2 text-sm font-semibold leading-tight">{app.nome}</span>
+        <span className="line-clamp-2 text-xs leading-snug text-muted-foreground">{app.descricao}</span>
+      </div>
+    </a>
+  )
+}
+
+/** Central de Aplicativo / Links: todos os sistemas da Associação, separados por setor. */
+export function AppsLinksCard() {
+  const [busca, setBusca] = useState('')
+
+  const setoresFiltrados = useMemo(() => {
+    const termo = normalizar(busca.trim())
+    if (!termo) return SETORES_CENTRAL
+    return SETORES_CENTRAL.map((setor) => ({
+      ...setor,
+      apps: setor.apps.filter((app) =>
+        normalizar(`${app.nome} ${app.descricao} ${setor.nome}`).includes(termo),
+      ),
+    })).filter((s) => s.apps.length > 0)
+  }, [busca])
+
+  function irParaSetor(id: string) {
+    document.getElementById(`central-setor-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  return (
+    <Card className="shadow-none">
+      <CardHeader className="gap-4 pb-2">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <LayoutGrid className="h-5 w-5" />
+            </div>
+            <div>
+              <CardTitle className="text-lg">Central de Aplicativo / Links</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                {TOTAL_APPS} sistemas da Associação, separados por setor
+              </p>
+            </div>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              placeholder="Buscar sistema…"
+              className="pl-9"
+            />
+          </div>
         </div>
-        <CardTitle className="text-lg">Central de Aplicativos</CardTitle>
+
+        {/* Atalhos pros setores (somem durante a busca) */}
+        {!busca.trim() && (
+          <div className="flex flex-wrap gap-2">
+            {SETORES_CENTRAL.map((setor) => {
+              const Icon = setor.icon
+              return (
+                <button
+                  key={setor.id}
+                  type="button"
+                  onClick={() => irParaSetor(setor.id)}
+                  className="flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {setor.nome}
+                </button>
+              )
+            })}
+          </div>
+        )}
       </CardHeader>
-      <CardContent className="grid grid-cols-1 gap-2 pt-2 sm:grid-cols-2">
-        {APPS.map((app) => (
-          <a
-            key={app.nome}
-            href={app.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50"
-          >
-            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${app.iconClasse}`}>
-              <app.icon className="h-5 w-5" />
-            </div>
-            <div className="grid min-w-0 gap-0.5">
-              <span className="truncate text-sm font-medium leading-none">{app.nome}</span>
-              <span className="truncate text-xs text-muted-foreground">{app.descricao}</span>
-            </div>
-          </a>
-        ))}
+
+      <CardContent className="space-y-8 pt-4">
+        {setoresFiltrados.length === 0 ? (
+          <div className="py-10 text-center">
+            <p className="font-medium">Nenhum sistema encontrado para “{busca}”</p>
+            <button
+              type="button"
+              onClick={() => setBusca('')}
+              className="mt-2 text-sm font-medium text-primary hover:underline"
+            >
+              Limpar busca
+            </button>
+          </div>
+        ) : (
+          setoresFiltrados.map((setor) => {
+            const SetorIcon = setor.icon
+            return (
+              <section key={setor.id} id={`central-setor-${setor.id}`} className="scroll-mt-4">
+                <div className="mb-3 flex items-center gap-3">
+                  <span className={cn('flex h-8 w-8 items-center justify-center rounded-lg', setor.cor)}>
+                    <SetorIcon className="h-4 w-4" />
+                  </span>
+                  <h3 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    {setor.nome}
+                  </h3>
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                  {setor.apps.map((app) => (
+                    <AppTile key={app.id} app={app} setor={setor} />
+                  ))}
+                </div>
+              </section>
+            )
+          })
+        )}
       </CardContent>
     </Card>
   )

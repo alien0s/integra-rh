@@ -18,6 +18,7 @@ import { limparCacheUsuarioLogado } from '@/features/auth/hooks/useUsuarioLogado
 import { usuarioDoToken, type AuthUsuario } from '@/features/auth/lib/token'
 import { limparCacheUsuarios } from '@/features/usuarios/hooks/useUsuarios'
 import { usuariosService } from '@/features/usuarios/services'
+import { limparCacheDeLeitura } from '@/lib/cache-leitura'
 
 /** Heartbeat de presença: mesmo intervalo do polling silencioso de notificações. */
 const INTERVALO_PRESENCA_MS = 60_000
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearToken()
     limparCacheUsuarioLogado()
     limparCacheUsuarios()
+    limparCacheDeLeitura()
     setTokenState(null)
   }, [])
 

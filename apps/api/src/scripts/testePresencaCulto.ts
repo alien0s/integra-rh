@@ -51,7 +51,6 @@ function titulo(texto: string) {
   console.log(`\n▶ ${texto}`);
 }
 
-
 async function main() {
   const sql: any = getDatabase();
 
@@ -65,7 +64,14 @@ async function main() {
 
   const final = config.aprovador_final_efetivo_id;
   const coordRh = config.coordenador_rh_id;
-  const pessoasRh = (await listarUsuarios()).filter((u: any) => u.setor_id === config.setor_rh_id);
+  const todosUsuarios = await listarUsuarios();
+  const semSetor = todosUsuarios.filter((u: any) => !u.setor_id);
+  confere(
+    semSetor.length === 0,
+    "Todo usuário ativo tem setor em user_setor (a escada lê de lá)",
+    semSetor.map((u: any) => u.nome),
+  );
+  const pessoasRh = todosUsuarios.filter((u: any) => u.setor_id === config.setor_rh_id);
 
   const daFinal = final ? await buscarUsuarioComAprovadores(final) : null;
   confere(
@@ -346,3 +352,4 @@ main()
     await sql.end?.({ timeout: 5 });
     process.exit(falhas === 0 && !pulou ? 0 : 1);
   });
+  

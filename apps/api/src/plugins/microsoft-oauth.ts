@@ -2,10 +2,12 @@ import oauthPlugin, { type OAuth2Namespace } from '@fastify/oauth2';
 import type { FastifyInstance } from 'fastify';
 
 import { paraAuthUser } from '../lib/authUser.js';
-import { rodaComoUsuario } from '../lib/database.js';
+import { podeSubstituirAvatar, salvarFotoImportada } from '../lib/avatar.js';
+import { comSavepoint, rodaComoUsuario } from '../lib/database.js';
+import { registrarErro } from '../lib/logs.js';
 import { findOrCreateUser } from '../lib/usuarios.js';
 import { signAuthToken, verifyAuthToken } from '../lib/jwt.js';
-import { getMicrosoftUserAvatar, getMicrosoftUserInfo } from '../lib/microsoft.js';
+import { getMicrosoftUserInfo, getMicrosoftUserPhoto } from '../lib/microsoft.js';
 import { getApiConfig } from './env.js';
 
 /**
@@ -117,26 +119,45 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
+      // Preenchido assim que o Graph devolve o e-mail — usado no log de
+      // falha abaixo (quem estava tentando entrar), quando o erro acontece
+      // DEPOIS disso (ex.: findOrCreateUser).
+      let email: string | null = null;
+
       try {
         const tokenResponse =
           await app.microsoftOAuth2.getAccessTokenFromAuthorizationCodeFlow(request, reply);
         const accessToken = tokenResponse.token.access_token as string;
 
-        const [msUser, avatar] = await Promise.all([
+        const [msUser, foto] = await Promise.all([
           getMicrosoftUserInfo(accessToken),
-          getMicrosoftUserAvatar(accessToken),
+          getMicrosoftUserPhoto(accessToken),
         ]);
 
         // Minúsculo como nos outros logins: a Microsoft pode devolver com
         // maiúsculas, e aí não acharia a pessoa e criaria um cadastro duplicado.
-        const email = (msUser.mail ?? msUser.userPrincipalName).trim().toLowerCase();
+        const emailMsUser = (msUser.mail ?? msUser.userPrincipalName).trim().toLowerCase();
+        email = emailMsUser;
 
         const token = await rodaComoUsuario(USUARIO_SISTEMA_LOGIN, async () => {
-          const dbUser = await findOrCreateUser({
-            email,
+          let dbUser = await findOrCreateUser({
+            email: emailMsUser,
             nome: msUser.displayName,
-            avatarUrl: avatar ?? null,
           });
+
+          // Foto da Microsoft: só preenche se o usuário ainda não tem nenhuma
+          // (não sobrescreve upload manual) ou se tem só a versão antiga
+          // importada em base64 (data URI) — essa é migrada pro storage.
+          // Best-effort: qualquer falha (MinIO, SQL) é isolada num savepoint e
+          // nunca derruba o login.
+          if (foto && dbUser.ativo && podeSubstituirAvatar(dbUser.avatarUrl)) {
+            const userId = dbUser.id;
+            const atualizado = await comSavepoint(
+              () => salvarFotoImportada(userId, foto),
+              (error) => request.log.warn({ error }, 'Falha ao salvar a foto da Microsoft'),
+            );
+            if (atualizado) dbUser = atualizado;
+          }
 
           return signAuthToken(await paraAuthUser(dbUser));
         });
@@ -147,6 +168,20 @@ export async function microsoftOAuthPlugin(app: FastifyInstance) {
       } catch (error) {
         const motivo = descreverErro(error);
         request.log.error({ error }, `Falha no login Microsoft: ${motivo}`);
+        registrarErro({
+          origem: 'backend',
+          modulo: 'auth',
+          rota: 'GET /auth/microsoft/callback',
+          codigo: 'LOGIN_MICROSOFT_FALHOU',
+          statusHttp: null,
+          mensagem: motivo,
+          stack: error instanceof Error ? (error.stack ?? null) : null,
+          usuarioId: null,
+          usuarioNome: null,
+          usuarioEmail: email,
+        }).catch((falhaAoLogar) => {
+          console.error('[logs] falha ao gravar log de falha de login Microsoft:', falhaAoLogar);
+        });
         return reply.redirect(
           `${config.frontendUrl}/login?error=${encodeURIComponent(motivo)}`,
         );

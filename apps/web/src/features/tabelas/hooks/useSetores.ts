@@ -8,15 +8,17 @@ import { tabelasService } from '@/features/tabelas/services'
  * criar/atualizar/excluir usadas pela tela Tabelas.
  */
 export function useSetores() {
-  const [setores, setSetores] = useState<Setor[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Já em cache (ver cache-leitura.ts)? Abre com a lista na mão e atualiza por trás.
+  const emCache = tabelasService.getSetoresEmCache()
+  const [setores, setSetores] = useState<Setor[]>(emCache ?? [])
+  const [isLoading, setIsLoading] = useState(!emCache)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let ativo = true
 
     async function carregar() {
-      setIsLoading(true)
+      setIsLoading(!tabelasService.getSetoresEmCache())
       setError(null)
       try {
         const data = await tabelasService.getSetores()

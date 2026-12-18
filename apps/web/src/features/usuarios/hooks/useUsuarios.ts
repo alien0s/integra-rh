@@ -27,8 +27,11 @@ export function limparCacheUsuarios() {
 /**
  * Hook que busca a lista de usuários na API.
  * Retorna os dados, o estado de carregamento e um eventual erro.
+ *
+ * `ativo = false` não busca nada até virar `true` — pra tela que só precisa da
+ * lista completa em parte do tempo. `obterTodos` busca na hora, sob demanda.
  */
-export function useUsuarios() {
+export function useUsuarios(ativo = true) {
   const viewerId = useAuthUser()?.id ?? null
   const emCache = cache && cache.viewerId === viewerId ? cache.usuarios : null
 
@@ -47,7 +50,7 @@ export function useUsuarios() {
     }
     setError(null)
     try {
-      const data = await usuariosService.getUsuarios()
+      const { usuarios: data } = await usuariosService.getUsuarios()
       if (viewerId) cache = { viewerId, usuarios: data }
       setUsuarios(data)
     } catch {
@@ -58,8 +61,29 @@ export function useUsuarios() {
   }, [viewerId])
 
   useEffect(() => {
-    carregar()
-  }, [carregar])
+    if (ativo) carregar()
+  }, [ativo, carregar])
+
+  /** Recarrega a lista; inativa, só descarta o cache (busca ao ativar). */
+  async function recarregar() {
+    if (ativo) return carregar()
+    cache = null
+  }
+
+  /** A lista completa e atual, mesmo com o hook inativo (ex.: exportação). */
+  async function obterTodos() {
+    const { usuarios: data } = await usuariosService.getUsuarios()
+    if (viewerId) cache = { viewerId, usuarios: data }
+    return data
+  }
+
+  /** Aplica a mudança na lista em tela e no cache — que pode existir sem ela. */
+  function sincronizar(mudar: (lista: Usuario[]) => Usuario[]) {
+    setUsuarios(mudar)
+    if (cache && cache.viewerId === viewerId) {
+      cache = { viewerId: cache.viewerId, usuarios: mudar(cache.usuarios) }
+    }
+  }
 
   /**
    * Atualiza um usuário e sincroniza o item correspondente na lista local
@@ -67,21 +91,13 @@ export function useUsuarios() {
    */
   async function atualizarUsuario(id: string, input: AtualizarUsuarioInput) {
     const atualizado = await usuariosService.atualizarUsuario(id, input)
-    setUsuarios((lista) => {
-      const nova = lista.map((u) => (u.id === id ? atualizado : u))
-      if (viewerId) cache = { viewerId, usuarios: nova }
-      return nova
-    })
+    sincronizar((lista) => lista.map((u) => (u.id === id ? atualizado : u)))
   }
 
   /** Exclui um usuário e o remove da lista local (e do cache). */
   async function excluirUsuario(id: string) {
     await usuariosService.excluirUsuario(id)
-    setUsuarios((lista) => {
-      const nova = lista.filter((u) => u.id !== id)
-      if (viewerId) cache = { viewerId, usuarios: nova }
-      return nova
-    })
+    sincronizar((lista) => lista.filter((u) => u.id !== id))
   }
 
   return {
@@ -90,6 +106,7 @@ export function useUsuarios() {
     error,
     atualizarUsuario,
     excluirUsuario,
-    recarregar: carregar,
+    recarregar,
+    obterTodos,
   }
 }

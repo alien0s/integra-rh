@@ -159,7 +159,16 @@ function AniversarioHojeView({ pessoa }: { pessoa: Aniversariante }) {
  * lista → pessoa B → lista → pessoa A → ... Pausa ao passar o mouse (mesma
  * UX do autoplay do carrossel de comunicados).
  */
-export function AniversariantesCard({ aniversariantes }: AniversariantesCardProps) {
+export function AniversariantesCard({ aniversariantes: todos }: AniversariantesCardProps) {
+  // Só de hoje em diante — quem já fez aniversário este mês sai da lista.
+  const aniversariantes = useMemo(() => {
+    const hoje = new Date()
+    const mesAtual = hoje.getMonth() + 1
+    return todos.filter(
+      (pessoa) => pessoa.mes > mesAtual || (pessoa.mes === mesAtual && pessoa.dia >= hoje.getDate()),
+    )
+  }, [todos])
+
   const aniversariantesHoje = useMemo(() => {
     const hoje = new Date()
     return aniversariantes.filter(
@@ -209,7 +218,7 @@ export function AniversariantesCard({ aniversariantes }: AniversariantesCardProp
         {pessoaDoMomento ? (
           <AniversarioHojeView key={tick} pessoa={pessoaDoMomento} />
         ) : aniversariantes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Ninguém faz aniversário este mês.</p>
+          <p className="text-sm text-muted-foreground">Não há mais aniversários este mês.</p>
         ) : (
           <div className="divide-y">
             {aniversariantes.map((pessoa) => (

@@ -68,7 +68,7 @@ const sidebarData = {
       moduloCodigo: "presenca-culto",
     },
     {
-      title: "Tabelas",
+      title: "Sistema",
       url: "/tabelas",
       icon: Table2,
       moduloCodigo: "tabelas",

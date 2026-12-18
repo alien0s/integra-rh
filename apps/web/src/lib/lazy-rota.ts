@@ -41,7 +41,8 @@ export function lazyRota(carregar: CarregarRota, caminho?: string) {
       }
       sessionStorage.setItem(CHAVE_RECARGA, '1')
       window.location.reload()
-      // Mantém o skeleton na tela até a recarga acontecer.
+      // Nunca resolve nem rejeita: mantém o Suspense pendente até a recarga
+      // acontecer de verdade (window.location.reload é assíncrono).
       return new Promise<never>(() => {})
     }
   })

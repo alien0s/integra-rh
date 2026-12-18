@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FeriasResumo, MinhaSolicitacao } from '@/features/ferias/types'
 import {
   feriasService,
+  peekMinhas,
+  peekResumo,
   type CriarSolicitacaoInput,
 } from '@/features/ferias/services'
 
@@ -11,12 +13,25 @@ import {
  * e a ação de solicitar (que recarrega os dois ao concluir).
  */
 export function useFeriasPessoal() {
-  const [resumo, setResumo] = useState<FeriasResumo | null>(null)
-  const [historico, setHistorico] = useState<MinhaSolicitacao[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Só considera "em cache" quando os dois já estão lá — sem isso, exibir um
+  // sem o outro deixaria a tela pela metade por um instante.
+  const resumoEmCache = peekResumo()
+  const historicoEmCache = peekMinhas()
+  const emCache = resumoEmCache && historicoEmCache ? { resumoEmCache, historicoEmCache } : null
+  const [resumo, setResumo] = useState<FeriasResumo | null>(emCache?.resumoEmCache ?? null)
+  const [historico, setHistorico] = useState<MinhaSolicitacao[]>(emCache?.historicoEmCache ?? [])
+  const [isLoading, setIsLoading] = useState(!emCache)
 
   const carregar = useCallback(async () => {
-    setIsLoading(true)
+    const r0 = peekResumo()
+    const h0 = peekMinhas()
+    if (r0 && h0) {
+      setResumo(r0)
+      setHistorico(h0)
+      setIsLoading(false)
+    } else {
+      setIsLoading(true)
+    }
     try {
       const [r, h] = await Promise.all([
         feriasService.getResumo(),

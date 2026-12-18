@@ -1,4 +1,6 @@
 export { useUsuarios } from './useUsuarios'
+export { useUsuariosPaginado } from './useUsuariosPaginado'
+export type { UsuariosPaginadoParams } from './useUsuariosPaginado'
 export { useUsuario } from './useUsuario'
 export { useOpcoesUsuario } from './useOpcoesUsuario'
 export { usePersonificar } from './usePersonificar'

@@ -1,15 +1,21 @@
 import type { FastifyInstance } from "fastify";
 
 import { paraAuthUser, paraAuthUserDeDetalhado } from "../lib/authUser.js";
-import { rodaComoUsuario } from "../lib/database.js";
+import {
+  fotoDeDataUri,
+  podeSubstituirAvatar,
+  salvarFotoImportada,
+} from "../lib/avatar.js";
+import { comSavepoint, rodaComoUsuario } from "../lib/database.js";
 import { signAuthToken } from "../lib/jwt.js";
 import { authenticateWithLdap, LdapUnavailableError } from "../lib/ldap.js";
+import { getMicrosoftPhotoByEmail } from "../lib/microsoft.js";
+import { registrarErro } from "../lib/logs.js";
 import {
   atualizarPerfilProprio,
   findOrCreateUsuarioLocal,
   getUsuarioPorId,
   UsuarioInativoError,
-  updateUserAvatar,
   type UsuarioDetalhado,
 } from "../lib/usuarios.js";
 import {
@@ -44,6 +50,38 @@ function podePersonificar(papelCodigo: string | undefined): boolean {
  * script test-vr.ts.
  */
 const USUARIO_SISTEMA_LOGIN = { id: "sistema:login", papelCodigo: "ADMIN" };
+
+/**
+ * Registra uma tentativa de login que falhou (credenciais inválidas, LDAP
+ * fora do ar etc.) — motivado por um caso real: um usuário conseguia entrar
+ * em produção mas não em desenvolvimento, e não havia NADA em logs_erros pra
+ * investigar (login falho sempre foi um 401/503 direto, nunca lançado, então
+ * nunca chegava no app.setErrorHandler global). Não tem usuário autenticado
+ * ainda nesse ponto — só o e-mail tentado, que é o dado que importa pra
+ * filtrar "o que aconteceu com ESSA pessoa". Nunca lança (mesma garantia de
+ * registrarErroDaRequisicao).
+ */
+function registrarFalhaLogin(
+  rota: string,
+  codigo: string,
+  mensagem: string,
+  email: string,
+): void {
+  registrarErro({
+    origem: "backend",
+    modulo: "auth",
+    rota,
+    codigo,
+    statusHttp: null,
+    mensagem,
+    stack: null,
+    usuarioId: null,
+    usuarioNome: null,
+    usuarioEmail: email,
+  }).catch((falhaAoLogar) => {
+    console.error("[logs] falha ao gravar log de falha de login:", falhaAoLogar);
+  });
+}
 
 export async function authRoutes(app: FastifyInstance) {
   /**
@@ -85,11 +123,22 @@ export async function authRoutes(app: FastifyInstance) {
       try {
         resultadoLdap = await authenticateWithLdap(email, password);
         if (!resultadoLdap.ok) {
+          registrarFalhaLogin(
+            "POST /auth/login",
+            resultadoLdap.motivo === "NAO_ENCONTRADO"
+              ? "LOGIN_LDAP_NAO_ENCONTRADO"
+              : "LOGIN_LDAP_SENHA_INVALIDA",
+            resultadoLdap.motivo === "NAO_ENCONTRADO"
+              ? "Conta não encontrada no AD (filtro/base de busca)."
+              : "Bind no AD falhou — senha incorreta.",
+            email,
+          );
           return reply.code(401).send({ message: "Credenciais inválidas" });
         }
       } catch (error) {
         if (error instanceof LdapUnavailableError) {
           request.log.error({ error }, "LDAP indisponível");
+          registrarFalhaLogin("POST /auth/login", "LOGIN_LDAP_INDISPONIVEL", error.message, email);
           return reply
             .code(503)
             .send({ message: "Serviço de autenticação (LDAP) indisponível." });
@@ -100,11 +149,23 @@ export async function authRoutes(app: FastifyInstance) {
       return rodaComoUsuario(USUARIO_SISTEMA_LOGIN, async () => {
         let user = await findOrCreateUsuarioLocal(email);
 
-        // Só preenche a foto com a do AD se o usuário ainda não tiver nenhuma
-        // (avatar_url vazio) — não sobrescreve uma foto já existente (ex.:
-        // enviada manualmente). Só acontece no login.
-        if (resultadoLdap.avatarDataUri && !user.avatarUrl) {
-          const atualizado = await updateUserAvatar(user.id, resultadoLdap.avatarDataUri);
+        // Só preenche a foto se o usuário ainda não tiver nenhuma (não
+        // sobrescreve upload manual) ou tiver só a versão antiga em base64
+        // (migrada pro storage). Ordem: 1º a foto do perfil Microsoft 365
+        // (Graph, pelo e-mail — é a que a pessoa vê no Teams/Outlook), 2º o
+        // thumbnailPhoto do AD. A imagem vai pro MinIO e só a chave fica no
+        // banco. Best-effort: falha isolada num savepoint, o login segue.
+        if (user.ativo && podeSubstituirAvatar(user.avatarUrl)) {
+          const userId = user.id;
+          const atualizado = await comSavepoint(
+            async () => {
+              const foto =
+                (await getMicrosoftPhotoByEmail(email)) ??
+                fotoDeDataUri(resultadoLdap.avatarDataUri);
+              return foto ? salvarFotoImportada(userId, foto) : null;
+            },
+            (error) => request.log.warn({ error }, "Falha ao salvar a foto do usuário"),
+          );
           if (atualizado) user = atualizado;
         }
 

@@ -278,6 +278,13 @@ export function NewGraduacaoModal({ children, formacao, onCriar, onEditar }: New
         duration: 4000,
       })
     } catch (error) {
+      logsService.reportarErro({
+        modulo: 'cursos',
+        rota: 'NewGraduacaoModal.handleSubmit',
+        codigo: formacao ? 'EDICAO_FORMACAO_FALHOU' : 'CADASTRO_FORMACAO_FALHOU',
+        mensagem: error instanceof Error ? error.message : 'Falha ao salvar a formação',
+        stack: error instanceof Error ? (error.stack ?? null) : null,
+      })
       toast({
         title: formacao ? 'Não foi possível salvar' : 'Não foi possível cadastrar',
         description: error instanceof Error ? error.message : 'Tente novamente.',

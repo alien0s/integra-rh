@@ -49,7 +49,7 @@ export function buildApp() {
   app.register(helmet);
   app.register(cookie);
   app.register(multipart, {
-    limits: { fileSize: 5 * 1024 * 1024 } // 5 MB por arquivo
+    limits: { fileSize: 10 * 1024 * 1024 } // 10 MB por arquivo
   });
 
   // Gera o OpenAPI a partir dos schemas das rotas (precisa vir antes dos

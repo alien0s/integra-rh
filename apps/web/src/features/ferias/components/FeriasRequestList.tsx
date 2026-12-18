@@ -13,6 +13,7 @@ interface FeriasRequestListProps {
   onRejeitar?: (id: string, motivo: string) => void
   onCancelar?: (id: string, motivo?: string | null) => void
   onExcluir?: (id: string) => Promise<unknown> | void
+  onCorrigirDatas?: (id: string, dataInicio: string, dataFim: string) => Promise<unknown> | void
 }
 
 /**
@@ -29,6 +30,7 @@ export function FeriasRequestList({
   onRejeitar,
   onCancelar,
   onExcluir,
+  onCorrigirDatas,
 }: FeriasRequestListProps) {
   if (solicitacoes.length === 0) {
     return (
@@ -53,6 +55,7 @@ export function FeriasRequestList({
           onRejeitar={onRejeitar}
           onCancelar={onCancelar}
           onExcluir={onExcluir}
+          onCorrigirDatas={onCorrigirDatas}
         />
       ))}
     </div>

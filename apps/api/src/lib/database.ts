@@ -182,8 +182,18 @@ export async function rodaComoUsuario<T>(
  *
  * Sem transação ambiente (`contextoRequisicao` vazio — não deveria acontecer
  * nos call-sites atuais, todos dentro de `rodaComoUsuario`), roda `fn` direto.
+ *
+ * `aoFalhar`, se passado, roda com o erro quando `fn` falha — além do
+ * `console.error` de sempre. Usado pelos syncs de login (ver usuarios.ts)
+ * pra também gravar em `logs_erros`: um sync legado falhando silenciosamente
+ * em dev (ex.: MSSQL legado inalcançável) e não em produção é exatamente o
+ * tipo de coisa que esse savepoint hoje engole sem deixar rastro nenhum além
+ * do stdout.
  */
-export async function comSavepoint<T>(fn: () => Promise<T>): Promise<T | undefined> {
+export async function comSavepoint<T>(
+  fn: () => Promise<T>,
+  aoFalhar?: (error: unknown) => void,
+): Promise<T | undefined> {
   const tx = contextoRequisicao.getStore();
   if (!tx) return fn();
 
@@ -191,6 +201,7 @@ export async function comSavepoint<T>(fn: () => Promise<T>): Promise<T | undefin
     return (await tx.savepoint(async (sp) => await contextoRequisicao.run(sp, fn))) as T;
   } catch (error) {
     console.error('[database] falha isolada num savepoint (transação principal preservada):', error);
+    aoFalhar?.(error);
     return undefined;
   }
 }

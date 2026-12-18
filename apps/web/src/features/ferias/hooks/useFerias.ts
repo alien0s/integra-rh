@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { SolicitacaoFerias } from '@/features/ferias/types'
 import {
   feriasService,
+  peekSolicitacoes,
   type RegistrarFeriasManualInput,
 } from '@/features/ferias/services'
 
@@ -15,11 +16,20 @@ import {
  * chamada desnecessária, já sabendo de antemão que vai dar 403).
  */
 export function useFerias(enabled = true) {
-  const [solicitacoes, setSolicitacoes] = useState<SolicitacaoFerias[]>([])
-  const [isLoading, setIsLoading] = useState(enabled)
+  // Já em cache? Começa com a lista na mão — sem isso, toda entrada na aba
+  // piscava o skeleton à toa mesmo quando a resposta vinha da memória.
+  const emCache = peekSolicitacoes()
+  const [solicitacoes, setSolicitacoes] = useState<SolicitacaoFerias[]>(emCache ?? [])
+  const [isLoading, setIsLoading] = useState(enabled && !emCache)
 
   const carregar = useCallback(async () => {
-    setIsLoading(true)
+    const cacheAtual = peekSolicitacoes()
+    if (cacheAtual) {
+      setSolicitacoes(cacheAtual)
+      setIsLoading(false)
+    } else {
+      setIsLoading(true)
+    }
     try {
       setSolicitacoes(await feriasService.getSolicitacoes())
     } catch (error) {
@@ -102,6 +112,16 @@ export function useFerias(enabled = true) {
     setSolicitacoes((atual) => atual.filter((s) => s.id !== id))
   }
 
+  /**
+   * Corrige a data de uma férias já aprovada (ex.: divergência com o APS —
+   * ver situacaoAps). Recarrega porque situacaoAps é recalculado pelo
+   * backend a partir da nova data, não dá pra refletir localmente.
+   */
+  async function corrigirDatas(id: string, dataInicio: string, dataFim: string) {
+    await feriasService.corrigirDatas(id, dataInicio, dataFim)
+    await carregar()
+  }
+
   return {
     solicitacoes,
     isLoading,
@@ -113,6 +133,7 @@ export function useFerias(enabled = true) {
     cancelar,
     registrarManual,
     excluir,
+    corrigirDatas,
     recarregar: carregar,
   }
 }

@@ -25,6 +25,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Table,
   TableBody,
   TableCell,
@@ -34,15 +41,24 @@ import {
 } from '@/components/ui/table'
 import { useAuthUser } from '@/features/auth/hooks'
 import { podeEditarUsuario, podeExcluirUsuario } from '@/features/usuarios/lib/permissoes'
+import { useUsuariosPaginado } from '@/features/usuarios/hooks'
 import {
   usePreferenciaFiltroFuncoesUsuarios,
   usePreferenciaFiltroSetoresUsuarios,
+  usePreferenciaTamanhoPaginaUsuarios,
 } from '@/lib/preferencias'
-import type { Usuario, UsuarioTableColumn } from '@/features/usuarios/types'
+import type { OpcaoSelecao, Usuario, UsuarioTableColumn } from '@/features/usuarios/types'
+import { UsuariosTableSkeleton } from './UsuariosTableSkeleton'
 
 interface UsuariosTableProps {
-  data: Usuario[]
   visibleColumns: UsuarioTableColumn[]
+  /** Busca (já com debounce — ver UsuariosList.tsx) — dispara no servidor, não filtra em memória. */
+  busca: string
+  /** Catálogo completo (não só quem está na página carregada) — pros dropdowns Setor/Função. */
+  setores: OpcaoSelecao[]
+  funcoes: OpcaoSelecao[]
+  /** Incrementa pra forçar recarregar a página atual (ex.: depois de editar/importar/atribuir gerente). */
+  refreshToken: number
   onSelectUsuario?: (usuarioId: string) => void
   onEditarUsuario?: (usuario: Usuario) => void
   onExcluirUsuario?: (usuarioId: string) => Promise<unknown> | void
@@ -55,63 +71,41 @@ const statusClassName = {
     'border-transparent bg-red-50 text-red-500 hover:bg-red-50',
 }
 
-/** Máximo de linhas exibidas por página. */
-const ITENS_POR_PAGINA = 20
+const TAMANHOS_PAGINA = [10, 25, 50] as const
 
 /**
  * Tabela de usuários com colunas controladas pelo menu de ocultar.
+ *
+ * Pagina DE VERDADE no banco (useUsuariosPaginado → GET /usuarios com
+ * page/pageSize/busca/setorIds/funcaoIds — ver listUsuarios,
+ * apps/api/src/lib/usuarios.ts) em vez de carregar todo mundo e cortar em
+ * memória: com poucas dezenas de usuários isso não fazia diferença, mas não
+ * escala — cada página carrega só o que vai mostrar. Por isso este
+ * componente busca seus próprios dados (não recebe mais `data` como prop)
+ * e os filtros de Setor/Função mudam a BUSCA no servidor, não um
+ * `.filter()` local.
  */
 export function UsuariosTable({
-  data,
   visibleColumns,
+  busca,
+  setores,
+  funcoes,
+  refreshToken,
   onSelectUsuario,
   onEditarUsuario,
   onExcluirUsuario,
 }: UsuariosTableProps) {
   const usuarioLogado = useAuthUser()
-  // Persistidos (localStorage) — mantêm o filtro ao voltar do perfil de alguém.
+  // Persistidos (localStorage) — mantêm o filtro/tamanho ao voltar do perfil de alguém.
   const [selectedSetores, setSelectedSetores] = usePreferenciaFiltroSetoresUsuarios()
   const [selectedFuncoes, setSelectedFuncoes] = usePreferenciaFiltroFuncoesUsuarios()
+  const [tamanhoPagina, setTamanhoPagina] = usePreferenciaTamanhoPaginaUsuarios()
+  const [pagina, setPagina] = useState(1)
   // Usuário aguardando confirmação de exclusão (null = dialog fechado).
   const [usuarioParaExcluir, setUsuarioParaExcluir] = useState<Usuario | null>(
     null
   )
   const [excluindo, setExcluindo] = useState(false)
-
-  async function confirmarExclusao() {
-    if (!usuarioParaExcluir) return
-    setExcluindo(true)
-    try {
-      await onExcluirUsuario?.(usuarioParaExcluir.id)
-      setUsuarioParaExcluir(null)
-    } catch (erro) {
-      console.error(erro)
-    } finally {
-      setExcluindo(false)
-    }
-  }
-
-  const allSetores = useMemo(
-    () =>
-      [...new Set(data.map((u) => u.setor).filter(Boolean))].sort(),
-    [data]
-  )
-
-  const allFuncoes = useMemo(
-    () => [...new Set(data.map((u) => u.funcao).filter(Boolean))].sort(),
-    [data]
-  )
-
-  const filteredData = useMemo(
-    () =>
-      data.filter(
-        (u) =>
-          (selectedSetores.length === 0 ||
-            selectedSetores.includes(u.setor)) &&
-          (selectedFuncoes.length === 0 || selectedFuncoes.includes(u.funcao))
-      ),
-    [data, selectedSetores, selectedFuncoes]
-  )
 
   const hasActiveFilters =
     selectedSetores.length > 0 || selectedFuncoes.length > 0
@@ -121,33 +115,53 @@ export function UsuariosTable({
     setSelectedFuncoes([])
   }
 
-  const [pagina, setPagina] = useState(1)
+  // O filtro persiste o NOME (compatível com o que já tinha salvo) — resolve
+  // pro id real contra o catálogo atual antes de mandar pro servidor (que
+  // filtra por id, não por texto — ver idx_users_setor_id/idx_users_function_id).
+  const setorIds = useMemo(
+    () => setores.filter((s) => selectedSetores.includes(s.nome)).map((s) => s.id),
+    [setores, selectedSetores],
+  )
+  const funcaoIds = useMemo(
+    () => funcoes.filter((f) => selectedFuncoes.includes(f.nome)).map((f) => f.id),
+    [funcoes, selectedFuncoes],
+  )
 
-  // Volta pra página 1 sempre que a base de dados ou os filtros mudam (senão
-  // o usuário pode ficar "preso" numa página que não existe mais depois de
+  // Volta pra página 1 sempre que busca/filtros/tamanho mudam (senão a
+  // pessoa pode ficar "presa" numa página que não existe mais depois de
   // filtrar/buscar).
   useEffect(() => {
     setPagina(1)
-  }, [data, selectedSetores, selectedFuncoes])
+  }, [busca, selectedSetores, selectedFuncoes, tamanhoPagina])
 
-  const totalPaginas = Math.max(
-    1,
-    Math.ceil(filteredData.length / ITENS_POR_PAGINA),
+  const { usuarios, total, isLoading, error, recarregar } = useUsuariosPaginado(
+    { page: pagina, pageSize: tamanhoPagina, busca, setorIds, funcaoIds },
+    refreshToken,
   )
-  // Trava dentro do intervalo válido — cobre o caso de a página guardada
-  // ficar maior que o total depois de um filtro reduzir os resultados.
-  const paginaAtual = Math.min(pagina, totalPaginas)
-  const primeiroItem =
-    filteredData.length === 0 ? 0 : (paginaAtual - 1) * ITENS_POR_PAGINA + 1
-  const ultimoItem = Math.min(paginaAtual * ITENS_POR_PAGINA, filteredData.length)
-  const dadosPaginados = useMemo(
-    () =>
-      filteredData.slice(
-        (paginaAtual - 1) * ITENS_POR_PAGINA,
-        paginaAtual * ITENS_POR_PAGINA,
-      ),
-    [filteredData, paginaAtual],
-  )
+
+  const totalPaginas = Math.max(1, Math.ceil(total / tamanhoPagina))
+  // Trava dentro do intervalo válido — cobre o caso de excluir o último
+  // item de uma página além da 1ª (o total cai, a página guardada deixa de existir).
+  useEffect(() => {
+    if (pagina > totalPaginas) setPagina(totalPaginas)
+  }, [pagina, totalPaginas])
+
+  async function confirmarExclusao() {
+    if (!usuarioParaExcluir) return
+    setExcluindo(true)
+    try {
+      await onExcluirUsuario?.(usuarioParaExcluir.id)
+      setUsuarioParaExcluir(null)
+      await recarregar()
+    } catch (erro) {
+      console.error(erro)
+    } finally {
+      setExcluindo(false)
+    }
+  }
+
+  const allSetores = useMemo(() => [...setores].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')), [setores])
+  const allFuncoes = useMemo(() => [...funcoes].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')), [funcoes])
 
   function handleSetorToggle(setor: string, checked: boolean) {
     setSelectedSetores(
@@ -165,6 +179,20 @@ export function UsuariosTable({
     visibleColumns.includes(column)
   const activeColumnCount = visibleColumns.length
   const hasVisibleColumns = activeColumnCount > 0
+
+  // Só mostra o esqueleto no 1º carregamento (sem nada em tela ainda) —
+  // trocar de página/filtro/busca revalida em silêncio, sem apagar a tabela.
+  if (isLoading && usuarios.length === 0 && !error) {
+    return <UsuariosTableSkeleton visibleColumns={visibleColumns} />
+  }
+
+  if (error) {
+    return (
+      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-destructive">
+        {error}
+      </p>
+    )
+  }
 
   return (
     <>
@@ -228,15 +256,15 @@ export function UsuariosTable({
                         <DropdownMenuContent align="start" className="w-48">
                           {allFuncoes.map((funcao) => (
                             <DropdownMenuCheckboxItem
-                              key={funcao}
-                              checked={selectedFuncoes.includes(funcao)}
+                              key={funcao.id}
+                              checked={selectedFuncoes.includes(funcao.nome)}
                               onCheckedChange={(checked) =>
-                                handleFuncaoToggle(funcao, checked === true)
+                                handleFuncaoToggle(funcao.nome, checked === true)
                               }
                               onSelect={(e) => e.preventDefault()}
                               className="h-9"
                             >
-                              {funcao}
+                              {funcao.nome}
                             </DropdownMenuCheckboxItem>
                           ))}
                         </DropdownMenuContent>
@@ -264,15 +292,15 @@ export function UsuariosTable({
                         <DropdownMenuContent align="start" className="w-48">
                           {allSetores.map((setor) => (
                             <DropdownMenuCheckboxItem
-                              key={setor}
-                              checked={selectedSetores.includes(setor)}
+                              key={setor.id}
+                              checked={selectedSetores.includes(setor.nome)}
                               onCheckedChange={(checked) =>
-                                handleSetorToggle(setor, checked === true)
+                                handleSetorToggle(setor.nome, checked === true)
                               }
                               onSelect={(e) => e.preventDefault()}
                               className="h-9"
                             >
-                              {setor}
+                              {setor.nome}
                             </DropdownMenuCheckboxItem>
                           ))}
                         </DropdownMenuContent>
@@ -296,8 +324,8 @@ export function UsuariosTable({
                   Nenhuma coluna selecionada.
                 </TableCell>
               </TableRow>
-            ) : filteredData.length > 0 ? (
-              dadosPaginados.map((usuario) => {
+            ) : usuarios.length > 0 ? (
+              usuarios.map((usuario) => {
                 const podeEditar = podeEditarUsuario(usuarioLogado, usuario)
                 const podeExcluir = podeExcluirUsuario(usuarioLogado, usuario)
                 const temAcoes = podeEditar || podeExcluir
@@ -415,7 +443,7 @@ export function UsuariosTable({
                   colSpan={activeColumnCount + 1}
                   className="h-24 text-center text-sm text-muted-foreground"
                 >
-                  {hasActiveFilters
+                  {hasActiveFilters || busca
                     ? 'Nenhum usuário para os filtros selecionados.'
                     : 'Nenhum usuário encontrado.'}
                 </TableCell>
@@ -427,31 +455,51 @@ export function UsuariosTable({
 
       {/* Fora da área de scroll (shrink-0) — fica sempre visível, não rola
           junto com as linhas. */}
-      {filteredData.length > 0 && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3 text-sm text-muted-foreground">
-          <span>
-            Mostrando {primeiroItem}–{ultimoItem} de {filteredData.length}
-          </span>
+      {total > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <span>Itens por página</span>
+            <Select
+              value={String(tamanhoPagina)}
+              onValueChange={(valor) => setTamanhoPagina(Number(valor))}
+            >
+              <SelectTrigger className="h-7 w-[72px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TAMANHOS_PAGINA.map((tamanho) => (
+                  <SelectItem key={tamanho} value={String(tamanho)}>
+                    {tamanho}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {/* Só o total — o tamanho da página já aparece no dropdown ao
+                lado, não precisa repetir o intervalo (ex.: "1–10 de 160"). */}
+            <span className="text-xs">
+              {total} {total === 1 ? 'usuário' : 'usuários'}
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
               size="sm"
               className="gap-1"
               onClick={() => setPagina((p) => Math.max(1, p - 1))}
-              disabled={paginaAtual <= 1}
+              disabled={pagina <= 1}
             >
               <ChevronLeft className="h-4 w-4" />
               Anterior
             </Button>
             <span className="px-1 text-xs">
-              Página {paginaAtual} de {totalPaginas}
+              Página {pagina} de {totalPaginas}
             </span>
             <Button
               variant="outline"
               size="sm"
               className="gap-1"
               onClick={() => setPagina((p) => Math.min(totalPaginas, p + 1))}
-              disabled={paginaAtual >= totalPaginas}
+              disabled={pagina >= totalPaginas}
             >
               Próxima
               <ChevronRight className="h-4 w-4" />

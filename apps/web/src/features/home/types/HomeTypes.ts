@@ -35,6 +35,12 @@ export interface FeriasStatus {
   diasParaFerias: number | null
   /** Período legível (ex.: "10 – 30 de novembro"). Só faz sentido quando diasParaFerias != null. */
   periodo?: string
+  /** Está de férias hoje. */
+  emFerias?: boolean
+  /** Dia em que volta ao trabalho ("YYYY-MM-DD"), já pulando fim de semana/feriado. */
+  dataRetorno?: string
+  diasParaRetorno?: number
+  feriadosAntesDoRetorno?: { data: string; nome: string }[]
 }
 
 /** Um aniversariante do mês, pro card de aniversariantes. */

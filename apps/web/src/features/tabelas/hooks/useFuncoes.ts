@@ -8,15 +8,17 @@ import { tabelasService } from '@/features/tabelas/services'
  * de criar/atualizar/excluir usadas pela tela Tabelas.
  */
 export function useFuncoes() {
-  const [funcoes, setFuncoes] = useState<Funcao[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Já em cache (ver cache-leitura.ts)? Abre com a lista na mão e atualiza por trás.
+  const emCache = tabelasService.getFuncoesEmCache()
+  const [funcoes, setFuncoes] = useState<Funcao[]>(emCache ?? [])
+  const [isLoading, setIsLoading] = useState(!emCache)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let ativo = true
 
     async function carregar() {
-      setIsLoading(true)
+      setIsLoading(!tabelasService.getFuncoesEmCache())
       setError(null)
       try {
         const data = await tabelasService.getFuncoes()

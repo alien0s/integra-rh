@@ -5,8 +5,10 @@ import {
   aprovarEtapa1,
   aprovarRhSolicitacao,
   atualizarExcecaoFerias,
+  buscarGestorECoordenadorRh,
   cancelarSolicitacao,
   confirmarSolicitacao,
+  corrigirDatasAprovada,
   criarSolicitacao,
   excluirSolicitacao,
   getResumoFerias,
@@ -31,7 +33,7 @@ import {
   type SolicitacaoFeriasDTO,
   type VisaoGeralFeriasDTO,
 } from "../lib/ferias.js";
-import { ehEtapaDecisao, podeDecidirEtapa } from "../lib/feriasFluxo.js";
+import { ehEtapaDecisao, podeDecidirEtapa, PAPEIS_APROVAM_QUALQUER_ETAPA } from "../lib/feriasFluxo.js";
 import {
   adicionarPapelEtapa1,
   definirPapelEtapa,
@@ -46,6 +48,7 @@ import {
 import { aposCommit, rodaComoUsuario } from "../lib/database.js";
 import { enviarEmail } from "../lib/email.js";
 import { emitirParaPapeis, emitirParaUsuario, emitirParaUsuarios } from "../lib/notificacoes.js";
+import { pertenceAoSetorRh } from "../lib/usuarioSetores.js";
 import {
   bloquearColaborador,
   exigirAcessoBeta,
@@ -140,6 +143,25 @@ async function exigirGerirExcecoesFerias(request: FastifyRequest, reply: Fastify
   await reply.code(403).send({ message: "Sem permissão para esta ação." });
 }
 
+/**
+ * Libera PATCH /ferias/:id/corrigir-datas (corrigir a data de uma férias já
+ * APROVADA, quando diverge do APS) pra quem já decide férias (DP/Coord.
+ * DP/RH/Assistente/ADMIN), mais quem for LITERALMENTE o gestor ou coordenador
+ * do setor Recursos Humanos (ver buscarGestorECoordenadorRh) — mesmos dois
+ * que recebem o aviso de divergência (reconciliarNotificacoesDivergenciaAps
+ * em lib/ferias.ts), mesmo que o papel deles seja só GESTOR/COORDENADOR
+ * "comum" (não um dos papéis administrativos acima).
+ */
+async function exigirCorrigirDatasFerias(request: FastifyRequest, reply: FastifyReply) {
+  const user = request.user as AuthUser;
+  if (user.papelCodigo === undefined) return; // modo dev / auth desativada
+  if (user.papelCodigo === "ADMIN") return;
+  if (PAPEIS_VISAO_GERAL_FERIAS.has(user.papelCodigo)) return;
+  const { gestorId, coordenadorId } = await buscarGestorECoordenadorRh();
+  if (user.id === gestorId || user.id === coordenadorId) return;
+  await reply.code(403).send({ message: "Sem permissão para esta ação." });
+}
+
 
 /** "Primeiro Último" a partir do nome completo (ex.: "Enos Cardoso de Franca" -> "Enos Franca"). */
 function primeiroEUltimoNome(nome: string): string {
@@ -172,14 +194,26 @@ export async function feriasRoutes(app: FastifyInstance) {
     },
     async (request) => {
       return rodaComoUsuario(request.user, async () => {
-        // GESTOR/COORDENADOR só veem a própria equipe; DP/RH/ADMIN veem todas.
+        // GESTOR/COORDENADOR só veem a própria equipe — EXCETO quem também é
+        // do setor de RH (padrão único — ver pertenceAoSetorRh,
+        // lib/usuarioSetores.ts: quem é do setor de RH precisa ver/mexer em
+        // tudo, mesmo sem papel RH/DP/ADMIN). DP/RH/ADMIN sempre veem todas.
+        const ehDoSetorRh = await pertenceAoSetorRh(request.user.id);
         const aprovadorId =
-          request.user.papelCodigo === "GESTOR" || request.user.papelCodigo === "COORDENADOR"
+          (request.user.papelCodigo === "GESTOR" || request.user.papelCodigo === "COORDENADOR") &&
+          !ehDoSetorRh
             ? request.user.id
             : undefined;
-        const solicitacoes = await listSolicitacoes(
-          aprovadorId, request.user.papelCodigo === "COORDENADOR DP",
-        );
+        // Histórico completo (sem cortar resolvidas antigas): Coord. DP, + o
+        // Tesoureiro Assistente, que aprova/recusa QUALQUER etapa (ver
+        // PAPEIS_APROVAM_QUALQUER_ETAPA, lib/feriasFluxo.ts) e por isso
+        // precisa enxergar tudo, não só o que já chegou na 3ª etapa, + quem
+        // é do setor de RH (mesmo motivo do aprovadorId acima).
+        const incluirHistoricoCompleto =
+          request.user.papelCodigo === "COORDENADOR DP" ||
+          request.user.papelCodigo === "ASSISTENTE" ||
+          ehDoSetorRh;
+        const solicitacoes = await listSolicitacoes(aprovadorId, incluirHistoricoCompleto);
         return { data: solicitacoes, total: solicitacoes.length };
       });
     },
@@ -487,9 +521,10 @@ export async function feriasRoutes(app: FastifyInstance) {
         }
 
         const aprovacaoRh = info.status === "APROVADO_GESTOR";
+        const bypassTudo = PAPEIS_APROVAM_QUALQUER_ETAPA.has(request.user.papelCodigo ?? "");
         const dto = aprovacaoRh
           ? await aprovarRhSolicitacao(request.params.id, request.user.id)
-          : await aprovarEtapa1(request.params.id, request.user.id);
+          : await aprovarEtapa1(request.params.id, request.user.id, bypassTudo);
         if (!dto) {
           return reply
             .code(404)
@@ -509,6 +544,33 @@ export async function feriasRoutes(app: FastifyInstance) {
             detalhe: info.periodo,
             referenciaTabela: "ferias_solicitacoes",
             referenciaId: request.params.id,
+          });
+          return { data: dto };
+        }
+
+        // RH aprovou e a solicitação já ficou FINAL (fluxo normal agora — a
+        // 3ª etapa do Tesoureiro Assistente deixou de ser padrão, ver
+        // aprovarRhSolicitacao). Mesma notificação/e-mail que o Tesoureiro
+        // Assistente mandava nessa mesma situação, só que agora é o RH quem
+        // decide — ninguém mais precisa agir depois disso.
+        if (aprovacaoRh && dto.status === "APROVADA") {
+          await emitirParaUsuario(info.userId, {
+            atorId: request.user.id,
+            tipo: `${info.tipo}_CONFIRMADA`,
+            acao: `aprovou sua solicitação de ${substantivo}`,
+            detalhe: info.periodo,
+            referenciaTabela: "ferias_solicitacoes",
+            referenciaId: request.params.id,
+          });
+          // Depois do commit e sem esperar: o SMTP não segura a resposta nem os
+          // locks da transação, e só sai e-mail do que foi mesmo gravado.
+          aposCommit(() => {
+            void enviarEmail({
+              para: info.funcionarioEmail,
+              assunto: "Suas férias foram confirmadas",
+              texto: `Olá ${info.funcionarioNome},\n\nSuas férias foram confirmadas pelo RH para o período ${info.periodo} (${info.dias} dia(s)).\n\nVeja os detalhes em ${getApiConfig().appUrl}/ferias.`,
+              destaqueHtml: DESTAQUE_FERIAS_CONFIRMADAS_HTML,
+            });
           });
           return { data: dto };
         }
@@ -873,6 +935,70 @@ export async function feriasRoutes(app: FastifyInstance) {
         }
 
         return { data: resultado.solicitacao };
+      });
+    },
+  );
+
+  // Corrige a data de uma férias já APROVADA — usado quando a Visão Geral
+  // aponta divergência com o APS e o gestor/coordenador do RH decide
+  // corrigir aqui em vez de lá (ver corrigirDatasAprovada em lib/ferias.ts).
+  app.patch<{
+    Params: { id: string };
+    Body: { dataInicio: string; dataFim: string };
+    Reply: ApiResponse<SolicitacaoFeriasDTO> | { message: string };
+  }>(
+    "/ferias/:id/corrigir-datas",
+    {
+      onRequest: [app.authenticate, exigirCorrigirDatasFerias],
+      schema: {
+        tags: ["Férias"],
+        summary: "Corrige a data de uma férias já aprovada (ex.: divergência com o APS)",
+        body: {
+          type: "object",
+          required: ["dataInicio", "dataFim"],
+          properties: {
+            dataInicio: { type: "string" }, // YYYY-MM-DD
+            dataFim: { type: "string" }, // YYYY-MM-DD
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      return rodaComoUsuario(request.user, async () => {
+        const info = await getSolicitacaoParaNotificar(request.params.id);
+
+        let dto: SolicitacaoFeriasDTO | null;
+        try {
+          dto = await corrigirDatasAprovada(
+            request.params.id,
+            request.body.dataInicio,
+            request.body.dataFim,
+          );
+        } catch (error) {
+          if (error instanceof SolicitacaoFeriasInvalidaError) {
+            return reply.code(400).send({ message: error.message });
+          }
+          throw error;
+        }
+        if (!dto) {
+          return reply
+            .code(404)
+            .send({ message: "Solicitação não encontrada ou não está aprovada." });
+        }
+
+        if (info) {
+          await emitirParaUsuario(info.userId, {
+            atorId: request.user.id,
+            tipo: "FERIAS_DATA_CORRIGIDA",
+            acao: "corrigiu a data das suas férias já aprovadas",
+            detalhe: dto.periodo,
+            referenciaTabela: "ferias_solicitacoes",
+            referenciaId: request.params.id,
+          });
+        }
+
+        return { data: dto };
       });
     },
   );

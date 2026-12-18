@@ -403,6 +403,18 @@ export function LancamentosVrDialog({ vrMes, colaboradores, entidades }: Lancame
   const [aberto, setAberto] = useState(false)
   const [carregando, setCarregando] = useState(false)
   const [lancamentos, setLancamentos] = useState<LancamentoVr[]>([])
+  // Lista em ordem alfabética pelo nome
+  // quando é a mesma pessoa, ordena pela data do desconto
+  const lancamentosOrdenados = useMemo(
+    () =>
+      [...lancamentos].sort(
+        (a, b) =>
+          a.userNome.localeCompare(b.userNome, 'pt-BR', { sensitivity: 'base' }) ||
+          a.dataDesconto.localeCompare(b.dataDesconto),
+      ),
+    [lancamentos],
+  )
+
   const [entityIdFiltro, setEntityIdFiltro] = useState('')
 
   async function carregar() {
@@ -498,7 +510,7 @@ export function LancamentosVrDialog({ vrMes, colaboradores, entidades }: Lancame
             ) : (
               <table className="w-full text-sm">
                 <tbody>
-                  {lancamentos.map((l) => (
+                  {lancamentosOrdenados.map((l) => (
                     <tr key={l.id} className="border-b last:border-0">
                       <td className="p-2">{l.userNome}</td>
                       <td className="p-2">

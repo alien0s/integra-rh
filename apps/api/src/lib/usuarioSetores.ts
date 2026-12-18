@@ -64,6 +64,33 @@ export async function listUsuarioSetores(userId: string): Promise<UsuarioSetor[]
   `;
 }
 
+/**
+ * Nome do setor de RH — mesmo critério usado hoje em vr.routes.ts/
+ * auth.routes.ts (só pra VR), mas aqui vira o padrão único: quem está
+ * vinculado a este setor (qualquer vínculo em `user_setor`, não só o
+ * principal) enxerga tudo nos módulos que dependem disso (Qualificações,
+ * Presença de culto, ...), igual quem tem papel de RH.
+ */
+export const SETOR_RH_NOME = "Recursos Humanos";
+
+/**
+ * Padrão único pra "este usuário pertence ao setor de RH" — checa TODOS os
+ * vínculos (`user_setor`), não só o setor principal, porque RH pode ser um
+ * setor secundário de alguém. Usado pra liberar visão/ações de RH em módulos
+ * que hoje só checam papel (ex.: Qualificações) ou uma lista fixa de IDs
+ * (ex.: Presença de culto).
+ */
+export async function pertenceAoSetorRh(userId: string): Promise<boolean> {
+  const sql = getDatabase();
+  const [row] = await sql<{ pertence: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM user_setor us JOIN setor s ON s.id = us.setor_id
+      WHERE us.user_id = ${userId} AND s.nome = ${SETOR_RH_NOME}
+    ) AS pertence
+  `;
+  return row?.pertence ?? false;
+}
+
 export async function adicionarUsuarioSetor(
   userId: string,
   input: UsuarioSetorInput,

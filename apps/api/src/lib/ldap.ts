@@ -12,6 +12,14 @@ export class LdapUnavailableError extends Error {
 /** Resultado da autenticação: se autenticou e, quando disponível, a foto do AD. */
 export interface LdapAuthResult {
   ok: boolean;
+  /**
+   * Por que `ok` deu false — útil pro log de login (ver auth.routes.ts):
+   * "não encontrado" (filtro/base de busca não achou a conta no AD) e "senha
+   * inválida" (achou a conta, mas o bind com a senha falhou) são causas bem
+   * diferentes pra investigar (ex.: a mesma pessoa loga em produção mas não
+   * em desenvolvimento pode ser searchBase/filtro divergente entre os dois).
+   */
+  motivo?: "NAO_ENCONTRADO" | "SENHA_INVALIDA";
   /** Foto do AD (thumbnailPhoto/jpegPhoto) já como data URI, ou null se não houver. */
   avatarDataUri: string | null;
 }
@@ -137,7 +145,7 @@ export async function authenticateWithLdap(
         res.on("end", () => {
           if (!userDn) {
             client.unbind((_) => {});
-            return resolve({ ok: false, avatarDataUri: null });
+            return resolve({ ok: false, motivo: "NAO_ENCONTRADO", avatarDataUri: null });
           }
 
           // Usa o userPrincipalName (ASCII, ex.: nome@dominio) em vez do DN
@@ -173,7 +181,7 @@ export async function authenticateWithLdap(
             }
 
             if (userBindErr) {
-              return resolve({ ok: false, avatarDataUri: null });
+              return resolve({ ok: false, motivo: "SENHA_INVALIDA", avatarDataUri: null });
             }
 
             return resolve({ ok: true, avatarDataUri });

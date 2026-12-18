@@ -1,43 +1,53 @@
 /**
- * Papéis que podem abrir o modal de edição completa de outro usuário
- * (EditarUsuarioModal, fora do modo `apenasContato`). Por enquanto só
- * ADMIN — a ideia é ir adicionando papéis aqui conforme o RH for definindo
- * quem mais edita cadastro de gente (ex.: 'RH', 'DP'). Nenhuma outra
- * mudança é necessária pra liberar um papel novo: tanto UsuariosTable.tsx
- * quanto UsuarioPerfilConteudo.tsx (via usePodeEditarUsuario) leem esta
- * mesma constante.
- *
- * ATENÇÃO — isso é só visibilidade (UI): o endpoint
- * `PATCH /usuarios/:usuarioId` (apps/api/src/routes/usuarios.routes.ts) hoje
- * só bloqueia COLABORADOR (`bloquearColaborador`) e NÃO impede um usuário de
- * editar o próprio cadastro nem restringe por papel — ou seja, esconder o
- * botão aqui não fecha a rota pra quem souber chamar a API direto. Se/quando
- * essa regra precisar valer de verdade (não só na tela), replicar a mesma
- * checagem (papel liberado + não-é-você-mesmo) no backend, no mesmo
- * espírito de `exigirPapeis` (apps/api/src/plugins/auth.ts).
+ * Campos do cadastro de outro usuário controlados por Sistema → Permissões
+ * (mesmo catálogo de CAMPOS_EDITAVEIS_USUARIO na API,
+ * apps/api/src/lib/permissoesEdicaoUsuario.ts).
  */
-const PAPEIS_QUE_PODEM_EDITAR_USUARIO = new Set(['ADMIN'])
+export type CampoEditavelUsuario =
+  | 'entidade'
+  | 'setores'
+  | 'funcao'
+  | 'papel'
+  | 'telefone'
+  | 'tipo_funcionario'
+
+const TODOS_OS_CAMPOS: CampoEditavelUsuario[] = [
+  'entidade',
+  'setores',
+  'funcao',
+  'papel',
+  'telefone',
+  'tipo_funcionario',
+]
+
+type UsuarioLogado = { id: string; papelCodigo?: string; camposEditaveisUsuario?: string[] }
 
 /**
- * Decide se `usuarioLogado` pode abrir o modal de edição completa sobre
- * `usuarioAlvo`:
- *   - Nunca sobre si mesmo — o próprio dono da conta não edita seu próprio
- *     cadastro (entidade/setor/função/papel) por aqui. Auto-edição de
- *     contato (cpf/telefone) continua existindo à parte, em "Meu perfil"
- *     (ver `apenasContato` em EditarUsuarioModal.tsx/UsuarioPerfilConteudo.tsx)
- *     — essa função não decide nada sobre esse outro fluxo.
- *   - Só quando o papel do usuário logado está em
- *     `PAPEIS_QUE_PODEM_EDITAR_USUARIO`.
+ * Campos que `usuarioLogado` pode editar no cadastro de `usuarioAlvo`:
+ *   - Nunca sobre si mesmo (auto-edição de contato é "Meu perfil", à parte —
+ *     ver `apenasContato` em EditarUsuarioModal.tsx).
+ *   - ADMIN e modo dev (papel undefined): todos.
+ *   - Demais: os liberados pro papel em Sistema → Permissões, vindos do JWT
+ *     (`camposEditaveisUsuario`, calculado no login — muda no próximo login).
+ * Isso é só UX: a API (PATCH /usuarios/:id e rotas de setores) aplica a
+ * mesma regra relendo do banco.
  */
+export function camposEditaveisSobre(
+  usuarioLogado: UsuarioLogado | null | undefined,
+  usuarioAlvo: { id: string } | null | undefined,
+): Set<CampoEditavelUsuario> {
+  if (!usuarioLogado || !usuarioAlvo || usuarioLogado.id === usuarioAlvo.id) return new Set()
+  if (!usuarioLogado.papelCodigo || usuarioLogado.papelCodigo === 'ADMIN') return new Set(TODOS_OS_CAMPOS)
+  const liberados = new Set(usuarioLogado.camposEditaveisUsuario ?? [])
+  return new Set(TODOS_OS_CAMPOS.filter((c) => liberados.has(c)))
+}
+
+/** Pode abrir o modal de edição de `usuarioAlvo` (tem ao menos 1 campo liberado). */
 export function podeEditarUsuario(
-  usuarioLogado: { id: string; papelCodigo?: string } | null | undefined,
+  usuarioLogado: UsuarioLogado | null | undefined,
   usuarioAlvo: { id: string } | null | undefined,
 ): boolean {
-  if (!usuarioLogado || !usuarioAlvo) return false
-  if (usuarioLogado.id === usuarioAlvo.id) return false
-  return Boolean(
-    usuarioLogado.papelCodigo && PAPEIS_QUE_PODEM_EDITAR_USUARIO.has(usuarioLogado.papelCodigo),
-  )
+  return camposEditaveisSobre(usuarioLogado, usuarioAlvo).size > 0
 }
 
 /**

@@ -35,6 +35,11 @@ export interface AuthUsuario {
    * features/auth/lib/modulos.ts.
    */
   modulosBetaLiberados?: string[]
+  /**
+   * Campos do cadastro de OUTROS usuários que este papel pode editar
+   * (Sistema → Permissões) — ver features/usuarios/lib/permissoes.ts.
+   */
+  camposEditaveisUsuario?: string[]
   /** Iniciais para o fallback do avatar (ex.: "EF"). */
   iniciais: string
 }
@@ -50,6 +55,7 @@ interface JwtPayload {
   personificadoPor?: PersonificadoPor
   modulosRestritos?: string[]
   modulosBetaLiberados?: string[]
+  camposEditaveisUsuario?: string[]
   exp?: number
 }
 
@@ -99,6 +105,7 @@ export function usuarioDoToken(token: string | null): AuthUsuario | null {
     personificadoPor: payload.personificadoPor,
     modulosRestritos: payload.modulosRestritos,
     modulosBetaLiberados: payload.modulosBetaLiberados,
+    camposEditaveisUsuario: payload.camposEditaveisUsuario,
     iniciais: calcularIniciais(nome),
   }
 }

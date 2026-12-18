@@ -1,6 +1,6 @@
 import type { SolicitacaoFerias } from '@/features/ferias/types'
 
-const CABECALHO = ['Nome', 'Período de férias']
+const CABECALHO = ['Nome', 'Ciclo', 'Dias', 'Período de férias']
 
 /** "YYYY-MM" a partir de uma data ISO ("YYYY-MM-DD"). */
 function mesDe(iso: string): string {
@@ -45,7 +45,7 @@ export async function exportarMapaFeriasPdf(vaoEntrar: SolicitacaoFerias[]): Pro
   autoTable(doc, {
     startY: 28,
     head: [CABECALHO],
-    body: doMes.map((s) => [s.funcionarioNome, s.periodo]),
+    body: doMes.map((s) => [s.funcionarioNome, s.cicloAno, String(s.dias), s.periodo]),
     styles: { fontSize: 9 },
     headStyles: { fillColor: [37, 99, 235] }, // blue-600
   })

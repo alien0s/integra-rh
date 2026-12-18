@@ -37,6 +37,21 @@ import {
   type ModuloVisibilidadeOverride,
   type ModuloVisibilidadeSetorOverride,
 } from "../lib/modulosVisibilidade.js";
+import { MssqlIndisponivelError } from "../lib/mssql.js";
+import {
+  CAMPOS_EDITAVEIS_USUARIO,
+  campoEditavelValido,
+  definirPermissaoEdicao,
+  listPermissoesEdicao,
+  type PermissaoEdicaoUsuario,
+} from "../lib/permissoesEdicaoUsuario.js";
+import {
+  aplicarSincronizacao,
+  gerarPreviewSincronizacao,
+  type PreviewSincronizacao,
+  type ResultadoAplicacao,
+  type SelecaoSincronizacao,
+} from "../lib/sincronizacaoFuncionarios.js";
 import { bloquearColaborador, exigirPapeis } from "../plugins/auth.js";
 import type { ApiListResponse, ApiResponse } from "../types/api.js";
 
@@ -664,6 +679,116 @@ export async function tabelasRoutes(app: FastifyInstance) {
         return reply.code(404).send({ message: "Setor não encontrado" });
       }
       return { data: atualizado };
+    },
+  );
+
+  // Permissão de edição do cadastro de usuários por papel, campo a campo
+  // (Sistema → Permissões). Só ADMIN. Ver lib/permissoesEdicaoUsuario.ts.
+  app.get<{
+    Reply: ApiResponse<{
+      campos: { codigo: string; nome: string }[];
+      permissoes: PermissaoEdicaoUsuario[];
+    }>;
+  }>(
+    "/tabelas/permissoes-edicao-usuario",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: { tags: ["Tabelas — Permissões"], summary: "Catálogo de campos + permissões de edição por papel" },
+    },
+    async () => ({
+      data: { campos: CAMPOS_EDITAVEIS_USUARIO.map((c) => ({ ...c })), permissoes: await listPermissoesEdicao() },
+    }),
+  );
+
+  app.patch<{
+    Params: { campoCodigo: string; roleId: string };
+    Body: { podeEditar: boolean };
+    Reply: ApiResponse<PermissaoEdicaoUsuario> | { message: string };
+  }>(
+    "/tabelas/permissoes-edicao-usuario/:campoCodigo/:roleId",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["Tabelas — Permissões"],
+        summary: "Define se um papel pode editar um campo do cadastro de usuários",
+        params: {
+          type: "object",
+          required: ["campoCodigo", "roleId"],
+          properties: {
+            campoCodigo: { type: "string", maxLength: 50 },
+            roleId: { type: "string", format: "uuid" },
+          },
+        },
+        body: {
+          type: "object",
+          required: ["podeEditar"],
+          properties: { podeEditar: { type: "boolean" } },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      const { campoCodigo, roleId } = request.params;
+      if (!campoEditavelValido(campoCodigo)) {
+        return reply.code(400).send({ message: "Campo inválido." });
+      }
+      const atualizado = await definirPermissaoEdicao(campoCodigo, roleId, request.body.podeEditar);
+      if (!atualizado) {
+        return reply.code(404).send({ message: "Papel não encontrado" });
+      }
+      return { data: atualizado };
+    },
+  );
+
+  // Sincronização de funcionários ERP ⇄ APS (pelo e-mail), em 2 etapas e só
+  // ADMIN: preview (só leitura) → admin marca → aplicar. Não roda sozinha.
+  // Ver lib/sincronizacaoFuncionarios.ts.
+  app.get<{ Reply: ApiResponse<PreviewSincronizacao> | { message: string } }>(
+    "/tabelas/sincronizar-funcionarios/preview",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: { tags: ["tabelas"], summary: "Preview da sincronização de funcionários com o APS" },
+    },
+    async (_request, reply) => {
+      try {
+        return { data: await gerarPreviewSincronizacao() };
+      } catch (error) {
+        if (error instanceof MssqlIndisponivelError) {
+          return reply.status(503).send({ message: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post<{ Body: SelecaoSincronizacao; Reply: ApiResponse<ResultadoAplicacao> | { message: string } }>(
+    "/tabelas/sincronizar-funcionarios/aplicar",
+    {
+      onRequest: [app.authenticate, exigirPapeis()],
+      schema: {
+        tags: ["tabelas"],
+        summary: "Aplica no ERP os itens marcados no preview",
+        body: {
+          type: "object",
+          required: ["entrar", "sair", "reativar"],
+          additionalProperties: false,
+          properties: {
+            entrar: { type: "array", maxItems: 2000, items: { type: "string", maxLength: 254 } },
+            sair: { type: "array", maxItems: 2000, items: { type: "string", format: "uuid" } },
+            reativar: { type: "array", maxItems: 2000, items: { type: "string", format: "uuid" } },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        return { data: await aplicarSincronizacao(request.body) };
+      } catch (error) {
+        if (error instanceof MssqlIndisponivelError) {
+          return reply.status(503).send({ message: error.message });
+        }
+        throw error;
+      }
     },
   );
 }

@@ -83,8 +83,31 @@ function mapearEstadoCivil(id: number | null): string | null {
   }
 }
 
-/** Entidades da ACEAM (mesma lista da consulta oficial fornecida pelo RH). */
-const ENTITY_CODES = [164111, 164114, 164115, 164122, 164141, 164192];
+/**
+ * Entidades da ACEAM (lista da consulta oficial fornecida pelo RH) + 164113
+ * (NT Store — "Operacional - Loja Manaus"): quem foi transferido pra loja só
+ * tem vínculo ATIVO lá; sem ela, os vínculos antigos encerrados faziam a
+ * pessoa parecer demitida na sincronização diária.
+ */
+const ENTITY_CODES = [164111, 164113, 164114, 164115, 164122, 164141, 164192];
+
+/**
+ * Educação (164122): o RH só cuida do escritório — departamentos 101
+ * ("ADMINISTRATIVO - RADOAM") e 102 ("Obreiros" — ex.: Dalmo e Fabiano,
+ * transferidos da 164111 pra cá). Os demais departamentos são das escolas
+ * (administrativo de cada escola, professores, zeladoria...) e ficam FORA da
+ * sincronização de funcionários (descartados).
+ */
+const ENTIDADE_EDUCACAO = "164122";
+const DEPARTAMENTOS_ESCRITORIO_EDUCACAO = ["101", "102"];
+const SQL_DEPTOS_ESCRITORIO = DEPARTAMENTOS_ESCRITORIO_EDUCACAO.map((d) => `'${d}'`).join(", ");
+
+/** Condição SQL "vínculo no escopo do RH" para um alias de v_employee. */
+function sqlVinculoNoEscopo(alias: string): string {
+  return `${alias}.entity_code IN (${ENTITY_CODES.join(",")})
+    AND (${alias}.entity_code <> '${ENTIDADE_EDUCACAO}'
+         OR LTRIM(RTRIM(${alias}.department_code)) IN (${SQL_DEPTOS_ESCRITORIO}))`;
+}
 
 /**
  * As 3 localidades de `Locality_Holiday` relevantes para a ACEAM — uma por
@@ -137,6 +160,14 @@ FROM
   (v_enrollment_employee_iud RIGHT JOIN (((Employee RIGHT JOIN (Country AS Country_1 INNER JOIN (Country RIGHT JOIN (Marital_Status INNER JOIN (((((v_employee_iud INNER JOIN v_employee ON v_employee_iud.id_employee = v_employee.id_employee) INNER JOIN Gender ON v_employee.id_gender = Gender.id_gender) INNER JOIN Status ON v_employee.id_status = Status.id_status) INNER JOIN Employee_Group ON (v_employee.id_employee_group = Employee_Group.id_employee_group) AND (v_employee.id_employee_group = Employee_Group.id_employee_group)) INNER JOIN v_locality ON v_employee.birth_id_locality = v_locality.id_locality) ON Marital_Status.id_marital_status = v_employee.id_marital_status) ON Country.id_country = v_employee.citizenship_id_country) ON Country_1.id_country = v_locality.id_country) ON Employee.id_employee = v_employee.id_employee) INNER JOIN Virtual_Entity_Row ON v_employee_iud.t2_pk_country = Virtual_Entity_Row.id_virtual_entity_row) INNER JOIN Virtual_Entity_Row AS Virtual_Entity_Row_1 ON v_employee_iud.t2_pk_graduation = Virtual_Entity_Row_1.id_virtual_entity_row) ON v_enrollment_employee_iud.id_enrollment = v_employee.id_enrollment) LEFT JOIN Virtual_Entity_Row AS Virtual_Entity_Row_2 ON v_enrollment_employee_iud.t2_pk_termination = Virtual_Entity_Row_2.id_virtual_entity_row
 WHERE v_employee.entity_code IN (${ENTITY_CODES.join(",")})
   AND v_enrollment_employee_iud.id_person = @idPerson
+  AND (@idEnrollment IS NULL OR v_employee.id_enrollment = @idEnrollment)
+-- Pessoa com vários vínculos (recontratação, outra entidade): prefere o ATIVO
+-- e, entre os ativos, o que está no escopo do RH (não escola).
+ORDER BY CASE WHEN v_employee.id_status = 128 THEN 0 ELSE 1 END,
+         CASE WHEN v_employee.entity_code = '${ENTIDADE_EDUCACAO}'
+               AND LTRIM(RTRIM(v_employee.department_code)) NOT IN (${SQL_DEPTOS_ESCRITORIO})
+              THEN 1 ELSE 0 END,
+         v_employee.date_hired DESC
 `;
 
 let _pool: Promise<mssql.ConnectionPool> | null = null;
@@ -227,6 +258,16 @@ function montarCodigoApsEntidade(
  * Busca um funcionário no banco legado pelo e-mail (apenas consulta).
  * Retorna null se: o legado está desabilitado, o e-mail não existe, ou o
  * funcionário não pertence às entidades da ACEAM.
+ *
+ * Alguns e-mails têm MAIS DE UM id_person em Person_Email no APS (cadastro
+ * antigo/desligado + o atual, normalmente depois de uma transferência de
+ * entidade) — escolher qualquer um (TOP 1 sem critério) podia trazer o
+ * registro desligado e, como `sincronizarDadosLegado` corrige código
+ * APS/entidade automaticamente no login, isso sobrescrevia o cadastro com
+ * dado desatualizado (ex.: Davi Souza e Maria Batalha, nov/2026). Por isso,
+ * entre os id_person de um mesmo e-mail, prioriza quem tem vínculo ATIVO
+ * (id_status = 128) em qualquer entidade — desempate pelo id_person mais
+ * recente.
  */
 export async function buscarFuncionarioLegado(
   email: string,
@@ -239,12 +280,18 @@ export async function buscarFuncionarioLegado(
 
   const pool = await getMssql();
 
-  // Passo 1: e-mail → id_person.
+  // Passo 1: e-mail → id_person (entre duplicados, prioriza quem tem vínculo ativo).
   const emailRes = await pool
     .request()
     .input("email", mssql.VarChar, email)
     .query<{ id_person: number }>(
-      `SELECT TOP 1 id_person FROM Person_Email WHERE char_0 = @email`,
+      `SELECT TOP 1 x.id_person
+       FROM (SELECT DISTINCT id_person FROM Person_Email WHERE char_0 = @email) x
+       ORDER BY
+         (SELECT COUNT(*) FROM v_enrollment_employee_iud vi
+          JOIN v_employee ve ON ve.id_enrollment = vi.id_enrollment
+          WHERE vi.id_person = x.id_person AND ve.id_status = 128) DESC,
+         x.id_person DESC`,
     );
 
   const idPerson = emailRes.recordset[0]?.id_person;
@@ -252,10 +299,27 @@ export async function buscarFuncionarioLegado(
     return null;
   }
 
-  // Passo 2: id_person → dados do funcionário.
+  return buscarFuncionarioLegadoPorPessoa(idPerson);
+}
+
+/**
+ * Dados de um funcionário pelo id_person do APS. Com `idEnrollment`, usa
+ * exatamente aquele vínculo (sincronização: cria a partir do vínculo ativo
+ * no escopo, não de um vínculo de escola ou antigo). Somente leitura.
+ */
+export async function buscarFuncionarioLegadoPorPessoa(
+  idPerson: number,
+  idEnrollment?: number,
+): Promise<FuncionarioLegado | null> {
+  const { mssql: config } = getApiConfig();
+  if (!config.enabled) return null;
+  const pool = await getMssql();
+
+  // id_person (+ vínculo) → dados do funcionário.
   const empRes = await pool
     .request()
     .input("idPerson", mssql.Int, idPerson)
+    .input("idEnrollment", mssql.Int, idEnrollment ?? null)
     .query<{
       nome: string;
       Cod_APS: string | null;
@@ -339,6 +403,156 @@ export async function buscarFuncionarioLegado(
   };
 }
 
+/** Um vínculo (matrícula) de uma pessoa no APS — exibido no preview técnico. */
+export interface VinculoAps {
+  idEnrollment: number;
+  matricula: string | null;
+  entidadeCodigo: string | null;
+  entidadeNome: string | null;
+  /**
+   * Código APS + entidade (ex.: "1046164122") — identificador ÚNICO do
+   * vínculo (o código APS sozinho se repete entre entidades). Mesmo formato
+   * de users.codigo_aps_entidade.
+   */
+  chave: string | null;
+  /** Vínculo no escopo do RH: entidade ACEAM e, na 164122, só os deptos 101/102. */
+  noEscopo: boolean;
+  /** Por que está fora do escopo (null quando noEscopo). */
+  motivoForaEscopo: "FORA_ACEAM" | "ESCOLA" | null;
+  status: string | null; // "A" ativo / "I" inativo
+  dataAdmissao: string | null;
+  dataDemissao: string | null;
+  departamentoCodigo: string | null;
+  departamento: string | null;
+  funcao: string | null;
+  cpf: string | null;
+}
+
+/**
+ * Situação de um e-mail corporativo no APS — ver listarFuncionariosApsPorEmail.
+ * `noEscopo` = a pessoa tem algum vínculo (ativo ou não) no escopo do RH;
+ * quem só tem vínculo de escola/fora da ACEAM é descartado na sincronização.
+ * `ativo` = tem vínculo ATIVO no escopo; senão, `dataDemissao` é a maior data
+ * de demissão desses vínculos. `vinculos` traz TODOS os vínculos da pessoa
+ * (inclusive escola e fora da ACEAM) pro admin conferir.
+ */
+export interface SituacaoFuncionarioAps {
+  email: string;
+  nome: string;
+  idPerson: number;
+  noEscopo: boolean;
+  ativo: boolean;
+  dataDemissao: string | null;
+  vinculos: VinculoAps[];
+}
+
+/**
+ * Lista todos os e-mails @adventistas.org do APS de pessoas com algum vínculo
+ * nas entidades da ACEAM, com escopo, situação (ativo/demitido) e todos os
+ * vínculos — base do preview de sincronização de funcionários
+ * (lib/sincronizacaoFuncionarios.ts). Somente leitura.
+ */
+export async function listarFuncionariosApsPorEmail(): Promise<SituacaoFuncionarioAps[]> {
+  const { mssql: config } = getApiConfig();
+  if (!config.enabled) {
+    throw new MssqlIndisponivelError("Integração com o sistema legado (APS) está desabilitada.");
+  }
+
+  type Linha = {
+    email: string;
+    id_person: number;
+    nome: string;
+    id_enrollment: number;
+    enrollment_code: string | null;
+    entity_code: string | null;
+    entity_name: string | null;
+    status_code: string | null;
+    date_hired: Date | string | null;
+    date_termination: Date | string | null;
+    department_code: string | null;
+    department_name: string | null;
+    job_title_name: string | null;
+    code_national: string | null;
+    no_escopo: number;
+  };
+  let linhas: Linha[];
+  try {
+    const pool = await getMssql();
+    const res = await pool.request().query<Linha>(
+      `SELECT DISTINCT
+          LOWER(LTRIM(RTRIM(pe.char_0))) AS email,
+          vi.id_person,
+          ve.name_full       AS nome,
+          ve.id_enrollment,
+          ve.enrollment_code,
+          ve.entity_code,
+          ve.entity_name,
+          ve.status_code,
+          ve.date_hired,
+          ve.date_termination,
+          ve.department_code,
+          ve.department_name,
+          ve.job_title_name,
+          ve.code_national,
+          CASE WHEN ${sqlVinculoNoEscopo("ve")} THEN 1 ELSE 0 END AS no_escopo
+       FROM Person_Email pe
+       JOIN v_enrollment_employee_iud vi ON vi.id_person = pe.id_person
+       JOIN v_employee ve                ON ve.id_enrollment = vi.id_enrollment
+       WHERE pe.char_0 LIKE '%@adventistas.org'
+         AND pe.id_person IN (
+           SELECT vi2.id_person
+           FROM v_enrollment_employee_iud vi2
+           JOIN v_employee ve2 ON ve2.id_enrollment = vi2.id_enrollment
+           WHERE ve2.entity_code IN (${ENTITY_CODES.join(",")})
+         )`,
+    );
+    linhas = res.recordset;
+  } catch {
+    throw new MssqlIndisponivelError("Não foi possível conectar ao sistema legado (APS).");
+  }
+
+  const aceam = new Set(ENTITY_CODES.map(String));
+  const porEmail = new Map<string, SituacaoFuncionarioAps>();
+  for (const l of linhas) {
+    let p = porEmail.get(l.email);
+    if (!p) {
+      p = { email: l.email, nome: l.nome?.trim() ?? "", idPerson: l.id_person, noEscopo: false, ativo: false, dataDemissao: null, vinculos: [] };
+      porEmail.set(l.email, p);
+    }
+    if (p.vinculos.some((v) => v.idEnrollment === l.id_enrollment)) continue;
+    const entidade = l.entity_code?.trim() || null;
+    const matricula = l.enrollment_code?.trim() || null;
+    const noEscopo = l.no_escopo === 1;
+    p.vinculos.push({
+      idEnrollment: l.id_enrollment,
+      matricula,
+      entidadeCodigo: entidade,
+      entidadeNome: l.entity_name?.trim() || null,
+      chave: montarCodigoApsEntidade(matricula, entidade),
+      noEscopo,
+      motivoForaEscopo: noEscopo ? null : aceam.has(entidade ?? "") ? "ESCOLA" : "FORA_ACEAM",
+      status: l.status_code?.trim() || null,
+      dataAdmissao: paraDataISO(l.date_hired),
+      dataDemissao: paraDataISO(l.date_termination),
+      departamentoCodigo: l.department_code?.trim() || null,
+      departamento: l.department_name?.trim() || null,
+      funcao: l.job_title_name?.trim() || null,
+      cpf: apenasDigitos(l.code_national),
+    });
+  }
+
+  for (const p of porEmail.values()) {
+    const noEscopo = p.vinculos.filter((v) => v.noEscopo);
+    p.noEscopo = noEscopo.length > 0;
+    p.ativo = noEscopo.some((v) => v.status === "A");
+    p.dataDemissao = p.ativo
+      ? null
+      : noEscopo.map((v) => v.dataDemissao).filter((d): d is string => !!d).sort().at(-1) ?? null;
+    p.vinculos.sort((x, y) => (x.status === y.status ? (y.dataAdmissao ?? "").localeCompare(x.dataAdmissao ?? "") : x.status === "A" ? -1 : 1));
+  }
+  return [...porEmail.values()];
+}
+
 /** Um evento de férias (S-2230, motivo 15) vindo do eSocial. */
 export interface FeriasEsocialLegado {
   idEvento: number;
@@ -406,8 +620,20 @@ export async function buscarUltimaFeriasEsocial(
  * `idPagamento` (ferias_solicitacoes.legado_pagamento_id).
  */
 export interface FeriasAgendadaLegado {
-  /** tp.id_payment — chave de dedup/retificação (legado_pagamento_id). */
-  idPagamento: number;
+  /**
+   * De onde veio: PAGAMENTO (TEMP_Payment) ou AGENDA (agenda de férias,
+   * Virtual_Relationship_Row 143982 "AGENDA_FERIAS"). As duas fontes quase
+   * não se repetem (nov/2026: 20 no pagamento, 65 na agenda, 4 em comum).
+   */
+  fonte: "PAGAMENTO" | "AGENDA";
+  /** tp.id_payment (só PAGAMENTO) → ferias_solicitacoes.legado_pagamento_id. */
+  idPagamento: number | null;
+  /**
+   * "<id_virtual_relationship_row>/<período 1..3>" (só AGENDA). A agenda não
+   * tem id por período; a linha é reescrita no lugar quando o DP muda as
+   * datas, então essa chave fica estável e identifica a solicitação.
+   */
+  chaveAgenda: string | null;
   dataInicio: string; // ISO "YYYY-MM-DD"
   dataFim: string; // ISO "YYYY-MM-DD"
   diasGozo: number;
@@ -416,9 +642,14 @@ export interface FeriasAgendadaLegado {
 }
 
 /**
- * Busca férias já agendadas (futuras) no APS, por CPF — fonte é o pagamento
- * de férias previsto (dbo.TEMP_Payment, id_type_payment 98628), não o eSocial
- * (que só confirma a folga depois de encerrada). Somente leitura.
+ * Busca férias já agendadas (futuras) no APS, por CPF — duas fontes, não o
+ * eSocial (que só confirma a folga depois de encerrada):
+ *   1) pagamento de férias previsto (dbo.TEMP_Payment, id_type_payment 98628);
+ *   2) agenda de férias (dbo.Virtual_Relationship_Row 143982, até 3 períodos
+ *      por matrícula: datetime_1..3 início, int_1..3 dias).
+ * Pagamento vem primeiro — se os dois trazem o mesmo período, a
+ * sincronização fica com o do pagamento (o da agenda cai na sobreposição).
+ * Somente leitura.
  */
 export async function buscarFeriasAgendadasLegado(
   cpf: string,
@@ -428,27 +659,29 @@ export async function buscarFeriasAgendadasLegado(
 
   const pool = await getMssql();
 
-  // CPF → matrícula (enrollment_code), pra filtrar o pagamento pela pessoa.
-  // Uma mesma pessoa pode ter vários vínculos (entidades/históricos) no
-  // legado — filtra pelas entidades da ACEAM (igual a QUERY_EMPLOYEE e
+  // CPF → matrícula (id_enrollment), pra filtrar pagamento/agenda pela
+  // pessoa. Uma mesma pessoa pode ter vários vínculos (entidades/históricos)
+  // no legado — filtra pelas entidades da ACEAM (igual a QUERY_EMPLOYEE e
   // buscarQualificacoesLegado) e prioriza o vínculo ATIVO (id_status 128,
   // ver dbo.Status), senão TOP 1 pode pegar um vínculo antigo/encerrado.
+  // Filtra por id_enrollment (não pelo código da matrícula, que se repete
+  // entre entidades diferentes).
   const empRes = await pool
     .request()
     .input("cpf", mssql.VarChar, cpf)
-    .query<{ matricula: string }>(
-      `SELECT TOP 1 v_employee.enrollment_code AS matricula
+    .query<{ id_enrollment: number }>(
+      `SELECT TOP 1 v_employee.id_enrollment
        FROM v_employee
        WHERE v_employee.code_national = @cpf
          AND v_employee.entity_code IN (${ENTITY_CODES.join(",")})
        ORDER BY CASE WHEN v_employee.id_status = 128 THEN 0 ELSE 1 END`,
     );
-  const matricula = empRes.recordset[0]?.matricula?.trim();
-  if (!matricula) return [];
+  const idEnrollment = empRes.recordset[0]?.id_enrollment;
+  if (!idEnrollment) return [];
 
   const res = await pool
     .request()
-    .input("matricula", mssql.VarChar, matricula)
+    .input("idEnrollment", mssql.Int, idEnrollment)
     .query<{
       id_payment: number;
       ferias_inicio: Date | string;
@@ -465,21 +698,177 @@ export async function buscarFeriasAgendadasLegado(
           ISNULL(tp.int_0, 0)                                 AS dias_abono,
           CAST(tp.datetime_0 AS date)                         AS data_pagamento
        FROM dbo.TEMP_Payment tp WITH (NOLOCK)
-       JOIN dbo.Enrollment e    WITH (NOLOCK) ON e.id_enrollment = tp.id_enrollment
        WHERE tp.id_type_payment = 98628
-         AND e.code = @matricula
+         AND tp.id_enrollment = @idEnrollment
          AND tp.datetime_2 >= CAST(GETDATE() AS date)
        ORDER BY tp.datetime_2`,
     );
 
-  return res.recordset.map((r) => ({
+  const pagamentos: FeriasAgendadaLegado[] = res.recordset.map((r) => ({
+    fonte: "PAGAMENTO",
     idPagamento: r.id_payment,
+    chaveAgenda: null,
     dataInicio: paraDataISO(r.ferias_inicio)!,
     dataFim: paraDataISO(r.ferias_fim)!,
     diasGozo: r.dias_gozo,
     diasAbono: r.dias_abono ?? 0,
     dataPagamento: paraDataISO(r.data_pagamento),
   }));
+
+  // Agenda de férias: T1_pk = id_enrollment (bigint). Abono do período em
+  // int_4..6 (int_6 é do 3º período).
+  const agendaRes = await pool
+    .request()
+    .input("idEnrollment", mssql.BigInt, idEnrollment)
+    .query<{
+      id_row: number | string;
+      periodo: number;
+      ferias_inicio: Date | string;
+      ferias_fim: Date | string;
+      dias: number;
+      abono_dias: number | null;
+    }>(
+      `SELECT
+          vr.id_virtual_relationship_row                       AS id_row,
+          ag.periodo,
+          CAST(ag.inicio AS date)                              AS ferias_inicio,
+          CAST(DATEADD(DAY, ag.dias - 1, ag.inicio) AS date)   AS ferias_fim,
+          ag.dias,
+          ag.abono_dias
+       FROM dbo.Virtual_Relationship_Row vr WITH (NOLOCK)
+       CROSS APPLY (VALUES
+           (1, vr.datetime_1, vr.int_1, vr.int_4),
+           (2, vr.datetime_2, vr.int_2, vr.int_5),
+           (3, vr.datetime_3, vr.int_3, vr.int_6)
+       ) ag (periodo, inicio, dias, abono_dias)
+       WHERE vr.id_virtual_relationship = 143982
+         AND vr.T1_pk = @idEnrollment
+         AND ag.inicio >= CAST(GETDATE() AS date)
+         AND ag.dias > 0
+       ORDER BY ag.inicio`,
+    );
+
+  const agenda: FeriasAgendadaLegado[] = agendaRes.recordset.map((r) => ({
+    fonte: "AGENDA",
+    idPagamento: null,
+    chaveAgenda: `${r.id_row}/${r.periodo}`,
+    dataInicio: paraDataISO(r.ferias_inicio)!,
+    dataFim: paraDataISO(r.ferias_fim)!,
+    diasGozo: r.dias,
+    diasAbono: r.abono_dias ?? 0,
+    dataPagamento: null,
+  }));
+
+  return [...pagamentos, ...agenda];
+}
+
+/**
+ * Mesma informação de `buscarFeriasAgendadasLegado`, mas pra TODO MUNDO nas
+ * entidades em escopo de uma vez (2 round-trips no total, não N) — usado pra
+ * comparar, na Visão Geral de férias, se uma solicitação já aprovada
+ * internamente bate com o que o RH já lançou no APS (ver anexarSituacaoAps em
+ * lib/ferias.ts). Diferente da versão por CPF, aqui o vínculo (id_enrollment)
+ * já vem direto de cada linha do pagamento/agenda — sem a ambiguidade de
+ * "qual vínculo escolher pra esse CPF" (não precisa do `id_status = 128`).
+ * Agrupado por CPF (`code_national`) em JS. Somente leitura.
+ */
+export async function buscarFeriasAgendadasLegadoEmLote(): Promise<
+  Map<string, FeriasAgendadaLegado[]>
+> {
+  const { mssql: config } = getApiConfig();
+  if (!config.enabled) return new Map();
+
+  const pool = await getMssql();
+
+  const res = await pool.request().query<{
+    cpf: string | null;
+    id_payment: number;
+    ferias_inicio: Date | string;
+    ferias_fim: Date | string;
+    dias_gozo: number;
+    dias_abono: number | null;
+    data_pagamento: Date | string | null;
+  }>(
+    `SELECT
+        ve.code_national                                    AS cpf,
+        tp.id_payment                                       AS id_payment,
+        CAST(tp.datetime_2 AS date)                         AS ferias_inicio,
+        CAST(DATEADD(DAY, tp.int_1 - 1, tp.datetime_2) AS date) AS ferias_fim,
+        tp.int_1                                            AS dias_gozo,
+        ISNULL(tp.int_0, 0)                                 AS dias_abono,
+        CAST(tp.datetime_0 AS date)                         AS data_pagamento
+     FROM dbo.TEMP_Payment tp WITH (NOLOCK)
+     JOIN v_employee ve ON ve.id_enrollment = tp.id_enrollment
+     WHERE tp.id_type_payment = 98628
+       AND ve.entity_code IN (${ENTITY_CODES.join(",")})
+       AND tp.datetime_2 >= DATEADD(DAY, -60, CAST(GETDATE() AS date))`,
+  );
+
+  const agendaRes = await pool.request().query<{
+    cpf: string | null;
+    id_row: number | string;
+    periodo: number;
+    ferias_inicio: Date | string;
+    ferias_fim: Date | string;
+    dias: number;
+    abono_dias: number | null;
+  }>(
+    `SELECT
+        ve.code_national                                     AS cpf,
+        vr.id_virtual_relationship_row                       AS id_row,
+        ag.periodo,
+        CAST(ag.inicio AS date)                              AS ferias_inicio,
+        CAST(DATEADD(DAY, ag.dias - 1, ag.inicio) AS date)   AS ferias_fim,
+        ag.dias,
+        ag.abono_dias
+     FROM dbo.Virtual_Relationship_Row vr WITH (NOLOCK)
+     JOIN v_employee ve ON ve.id_enrollment = vr.T1_pk
+     CROSS APPLY (VALUES
+         (1, vr.datetime_1, vr.int_1, vr.int_4),
+         (2, vr.datetime_2, vr.int_2, vr.int_5),
+         (3, vr.datetime_3, vr.int_3, vr.int_6)
+     ) ag (periodo, inicio, dias, abono_dias)
+     WHERE vr.id_virtual_relationship = 143982
+       AND ve.entity_code IN (${ENTITY_CODES.join(",")})
+       AND ag.inicio >= DATEADD(DAY, -60, CAST(GETDATE() AS date))
+       AND ag.dias > 0`,
+  );
+
+  const porCpf = new Map<string, FeriasAgendadaLegado[]>();
+  function adicionar(cpf: string | null, item: FeriasAgendadaLegado) {
+    const chave = cpf?.replace(/\D/g, "") ?? "";
+    if (chave.length !== 11) return;
+    const atual = porCpf.get(chave) ?? [];
+    atual.push(item);
+    porCpf.set(chave, atual);
+  }
+
+  for (const r of res.recordset) {
+    adicionar(r.cpf, {
+      fonte: "PAGAMENTO",
+      idPagamento: r.id_payment,
+      chaveAgenda: null,
+      dataInicio: paraDataISO(r.ferias_inicio)!,
+      dataFim: paraDataISO(r.ferias_fim)!,
+      diasGozo: r.dias_gozo,
+      diasAbono: r.dias_abono ?? 0,
+      dataPagamento: paraDataISO(r.data_pagamento),
+    });
+  }
+  for (const r of agendaRes.recordset) {
+    adicionar(r.cpf, {
+      fonte: "AGENDA",
+      idPagamento: null,
+      chaveAgenda: `${r.id_row}/${r.periodo}`,
+      dataInicio: paraDataISO(r.ferias_inicio)!,
+      dataFim: paraDataISO(r.ferias_fim)!,
+      diasGozo: r.dias,
+      diasAbono: r.abono_dias ?? 0,
+      dataPagamento: null,
+    });
+  }
+
+  return porCpf;
 }
 
 /** Um curso/formação (catálogo CURSO, entidade virtual 98664) do legado. */

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { presencaCultoService } from '../services/presencaCultoService'
+import { peekAprovacoes, peekMinhasAprovacoes, presencaCultoService } from '../services/presencaCultoService'
 import type { AcaoFinal, AcaoLider, Etapa, Justificativa, MinhasAprovacoes } from '../types'
 
 export type ModoAnalise = 'lider' | 'final' | 'leitura'
@@ -11,19 +11,29 @@ export type ModoAnalise = 'lider' | 'final' | 'leitura'
  * com filtro por etapa.
  */
 export function useAprovacoesPresenca(visaoGeral: boolean) {
-  const [fila, setFila] = useState<MinhasAprovacoes>({ lider: [], final: [] })
-  const [carregandoFila, setCarregandoFila] = useState(true)
+  // Já em cache? Começa com o dado na mão — sem isso, toda entrada na aba
+  // piscava o skeleton à toa mesmo quando a resposta vinha da memória.
+  const filaEmCache = peekMinhasAprovacoes()
+  const [fila, setFila] = useState<MinhasAprovacoes>(filaEmCache ?? { lider: [], final: [] })
+  const [carregandoFila, setCarregandoFila] = useState(!filaEmCache)
   const [erroFila, setErroFila] = useState<string | null>(null)
 
   const agora = new Date()
   const [ano, setAno] = useState(agora.getFullYear())
   const [mes, setMes] = useState(agora.getMonth() + 1)
   const [etapa, setEtapa] = useState<Etapa | ''>('')
-  const [geral, setGeral] = useState<Justificativa[]>([])
-  const [carregandoGeral, setCarregandoGeral] = useState(visaoGeral)
+  const geralEmCache = peekAprovacoes(ano, mes, etapa || undefined)
+  const [geral, setGeral] = useState<Justificativa[]>(geralEmCache ?? [])
+  const [carregandoGeral, setCarregandoGeral] = useState(visaoGeral && !geralEmCache)
 
   const carregarFila = useCallback(async () => {
-    setCarregandoFila(true)
+    const cacheAtual = peekMinhasAprovacoes()
+    if (cacheAtual) {
+      setFila(cacheAtual)
+      setCarregandoFila(false)
+    } else {
+      setCarregandoFila(true)
+    }
     setErroFila(null)
     try {
       setFila(await presencaCultoService.minhasAprovacoes())
@@ -37,7 +47,13 @@ export function useAprovacoesPresenca(visaoGeral: boolean) {
 
   const carregarGeral = useCallback(async () => {
     if (!visaoGeral) return
-    setCarregandoGeral(true)
+    const cacheAtual = peekAprovacoes(ano, mes, etapa || undefined)
+    if (cacheAtual) {
+      setGeral(cacheAtual)
+      setCarregandoGeral(false)
+    } else {
+      setCarregandoGeral(true)
+    }
     try {
       setGeral(await presencaCultoService.aprovacoes(ano, mes, etapa || undefined))
     } catch (e) {

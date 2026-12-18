@@ -49,12 +49,21 @@ export interface SolicitacaoFerias {
   papelEtapaAtual: string | null
   /** Solicitante RH: a etapa de revisão do RH é dispensada. */
   etapaRhDispensada?: boolean
+  /**
+   * O RH aprova direto pra APROVADO (não é mais uma 3ª etapa padrão) — true
+   * quando foi assim que esta solicitação virou aprovada. false no caso raro
+   * (solicitante é o(a) coordenador(a) do setor RH): aí passou de verdade
+   * pelo Tesoureiro Assistente.
+   */
+  etapaAssistenteDispensada: boolean
   /** Nome do colaborador solicitante. */
   funcionarioNome: string
   /** Matrícula/ID do colaborador. */
   matricula: string
   /** Data-aniversário do ciclo de férias / período aquisitivo (ex.: "7 de julho"). */
   cicloFerias: string
+  /** Ciclo aquisitivo a que esse pedido pertence, só o(s) ano(s) (ex.: "2025/2026"). */
+  cicloAno: string
   /** Foto do colaborador (exibida em formato quadrado). */
   avatarUrl: string
   /** Iniciais usadas como fallback do avatar. */
@@ -67,6 +76,8 @@ export interface SolicitacaoFerias {
   inicio: string
   /** Período legível (ex.: "21 – 28 de nov, 2026"). */
   periodo: string
+  /** Dia em que volta ao trabalho (fim + 1), ex.: "16 Dez 2026". */
+  volta: string
   /** Data em que a solicitação foi feita (ex.: "10/06/2026"). */
   dataSolicitacao: string
   /** Saldo de dias restantes. */
@@ -95,10 +106,21 @@ export interface SolicitacaoFerias {
   ajusteSugeridoPorNome?: string
   ajusteSugeridoEm?: string
   motivoAjuste?: string
+  /**
+   * Situação de uma férias já APROVADA frente ao que está lançado no APS
+   * (folha de pagamento oficial) — substitui o e-mail que o RH mandava pra
+   * avisar que uma férias foi aprovada. AGENDADO = mesma data já lançada no
+   * APS; DIVERGENTE = o APS tem uma data diferente pra essa pessoa;
+   * AGUARDANDO_LANCAMENTO = o APS ainda não tem nada. Só vem preenchido na
+   * Visão Geral (nunca no histórico pessoal) e só quando status é APROVADA.
+   */
+  situacaoAps?: 'AGENDADO' | 'DIVERGENTE' | 'AGUARDANDO_LANCAMENTO'
 }
 
-/** Visão geral do DP/RH: quem vai entrar de férias e quem precisa tirar. */
+/** Visão geral do DP/RH: quem já está de férias, quem vai entrar e quem precisa tirar. */
 export interface VisaoGeralFerias {
+  /** Já começou (inclusive hoje) e ainda não terminou. */
+  emFerias: SolicitacaoFerias[]
   vaoEntrar: SolicitacaoFerias[]
   precisamTirar: ColaboradorPendenteFerias[]
 }
@@ -146,6 +168,13 @@ export interface FeriasResumo {
   proximaAprovada: {
     diasParaInicio: number
     periodo: string
+    /** Hoje já está dentro do período (está de férias). */
+    emAndamento: boolean
+    /** 1º dia útil após o fim ("YYYY-MM-DD") — pula fim de semana e feriado. */
+    dataRetorno: string
+    diasParaRetorno: number
+    /** Feriados entre o fim das férias e o retorno. */
+    feriadosAntesDoRetorno: { data: string; nome: string }[]
   } | null
 }
 
@@ -180,7 +209,7 @@ export interface MinhaSolicitacao {
    * escolhido (não o "ciclo vigente hoje") — ex.: "2025/2026".
    */
   ciclo: string
-  /** Detalhe de dias (ex.: "15 dias corridos"). */
+  /** Detalhe de dias (ex.: "15 dias"). */
   detalhe: string
   /** Tipo (ex.: "Férias", "Folga"). */
   tipo: string

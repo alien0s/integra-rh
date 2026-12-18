@@ -2,12 +2,40 @@ import postgres from 'postgres';
 
 import { aposCommit, comSavepoint, getDatabase, rodaComoUsuario } from './database.js';
 import { sincronizarFeriasAgendadaLegado, sincronizarFeriasLegado } from './ferias.js';
+import { registrarErro } from './logs.js';
 import { emitirParaPapeis } from './notificacoes.js';
 import { sincronizarQualificacoesLegado } from './qualificacoes-legado.js';
 import {
   buscarFuncionarioLegado,
   type FuncionarioLegado,
 } from './mssql.js';
+
+/**
+ * Callback de falha pro `comSavepoint` dos syncs legados do login — grava em
+ * `logs_erros` (além do console.error que o próprio comSavepoint já faz).
+ * Ver comentário em database.ts: um sync que falha só em dev (ex.: MSSQL
+ * legado inalcançável) não bloqueia o login, mas ficava completamente
+ * invisível — isso dificultava investigar "entra em produção mas não em
+ * desenvolvimento" pra um usuário específico.
+ */
+function aoFalharSyncLogin(contexto: string, usuario: { id: string; email: string }) {
+  return (error: unknown) => {
+    registrarErro({
+      origem: 'backend',
+      modulo: 'auth',
+      rota: 'login:sync-legado',
+      codigo: `SYNC_LEGADO_FALHOU:${contexto}`,
+      statusHttp: null,
+      mensagem: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? (error.stack ?? null) : null,
+      usuarioId: usuario.id,
+      usuarioNome: null,
+      usuarioEmail: usuario.email,
+    }).catch((falhaAoLogar) => {
+      console.error('[logs] falha ao gravar log de sync de login:', falhaAoLogar);
+    });
+  };
+}
 
 /**
  * Identidade "de sistema" da sincronização pós-login — mesma razão de
@@ -47,11 +75,13 @@ async function sincronizarAposLogin(usuario: { id: string; email: string }): Pro
   sincronizando.add(usuario.id);
   try {
     for (const etapa of Object.keys(SYNCS_LOGIN) as SyncLogin[]) {
+      const aoFalhar = aoFalharSyncLogin(etapa, usuario);
       await rodaComoUsuario(USUARIO_SISTEMA_SYNC, () =>
-        comSavepoint<unknown>(() => SYNCS_LOGIN[etapa](usuario)),
+        comSavepoint<unknown>(() => SYNCS_LOGIN[etapa](usuario), aoFalhar),
       ).catch((error) => {
         // Falha fora do savepoint (ex.: Postgres fora do ar ou erro no commit).
         console.error(`[usuarios] falha na sincronização pós-login (${etapa}):`, error);
+        aoFalhar(error);
       });
     }
   } finally {
@@ -112,8 +142,10 @@ const SELECT_APP_USER = (sql: ReturnType<typeof postgres>) => sql`
 /**
  * Resolve o usuário autenticado via Microsoft SSO. O login bem-sucedido na
  * Microsoft já é a credencial de confiança.
- * - Se já existe (match por email): atualiza last_login_at, nome e avatar
- *   (nome e avatar vêm sempre do perfil atual da Microsoft).
+ * - Se já existe (match por email): atualiza last_login_at e nome (o nome vem
+ *   sempre do perfil atual da Microsoft). O avatar NÃO é tocado aqui: quem
+ *   decide gravar a foto da Microsoft é o plugin microsoft-oauth.ts, só quando
+ *   o usuário ainda não tem foto (não sobrescreve upload manual).
  * - Se não existe: cria o registro com email, nome e avatar. Os demais campos
  *   (setor, função, data de admissão, etc.) são preenchidos pelo RH depois.
  */
@@ -132,13 +164,12 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
     await sql`
       UPDATE users
       SET last_login_at = NOW(),
-          nome          = ${profile.nome},
-          avatar_url    = ${profile.avatarUrl ?? null}
+          nome          = ${profile.nome}
       WHERE id = ${user.id}
     `;
     agendarSyncLegado({ id: user.id, email: profile.email });
 
-    return { ...user, nome: profile.nome, avatarUrl: profile.avatarUrl ?? null };
+    return { ...user, nome: profile.nome };
   }
 
   // Primeiro login: cria com email, nome e avatar. RH completa o resto.
@@ -160,9 +191,19 @@ export async function findOrCreateUser(profile: MicrosoftProfile): Promise<AppUs
   // CPF normalmente ainda não existe aqui (SSO não enriquece no 1º login) —
   // a função já trata isso (no-op sem CPF), mas fica pronta pro dia que
   // criar com enriquecimento também.
-  await comSavepoint(() => sincronizarFeriasLegado(user.id));
-  await comSavepoint(() => sincronizarFeriasAgendadaLegado(user.id));
-  await comSavepoint(() => sincronizarQualificacoesLegado(user.id));
+  const usuarioParaLogNovo = { id: user.id, email: profile.email };
+  await comSavepoint(
+    () => sincronizarFeriasLegado(user.id),
+    aoFalharSyncLogin('feriasLegado', usuarioParaLogNovo),
+  );
+  await comSavepoint(
+    () => sincronizarFeriasAgendadaLegado(user.id),
+    aoFalharSyncLogin('feriasAgendadaLegado', usuarioParaLogNovo),
+  );
+  await comSavepoint(
+    () => sincronizarQualificacoesLegado(user.id),
+    aoFalharSyncLogin('qualificacoesLegado', usuarioParaLogNovo),
+  );
 
   return user;
 }
@@ -200,12 +241,17 @@ function mapearFuncaoParaPapel(funcao: string | null | undefined): string {
  * do legado (cpf, telefone, data_admissao, etc.), não são atualizados em
  * logins seguintes.
  */
-async function inserirUsuarioComLegado(
+export async function inserirUsuarioComLegado(
   sql: ReturnType<typeof postgres>,
   input: {
     email: string;
     nome: string;
     legado: FuncionarioLegado | null;
+    /**
+     * false quando o cadastro é criado pela sincronização com o APS (a pessoa
+     * ainda não logou) — aí last_login_at fica NULL. Padrão: true (login).
+     */
+    registrarLogin?: boolean;
   },
 ): Promise<string> {
   const l = input.legado;
@@ -228,7 +274,8 @@ async function inserirUsuarioComLegado(
       (SELECT id FROM estados_civis WHERE codigo = ${l?.estadoCivilCodigo ?? null}),
       ${l?.cidade ?? null}, ${l?.uf ?? null}, ${l?.pis ?? null},
       ${l?.numeroBanco ?? null}, ${l?.numeroConta ?? null}, ${l?.digitoConta ?? null},
-      (SELECT id FROM roles WHERE codigo = ${mapearFuncaoParaPapel(l?.funcao)}), NOW(),
+      (SELECT id FROM roles WHERE codigo = ${mapearFuncaoParaPapel(l?.funcao)}),
+      ${input.registrarLogin === false ? null : sql`NOW()`},
       ${l?.codigoApsEntidade ?? null}, ${l?.codigoAps ?? null}
     )
     RETURNING id
@@ -643,22 +690,82 @@ const SELECT_USUARIO_DETALHADO = (sql: ReturnType<typeof postgres>) => sql`
   LEFT JOIN estados_civis ec ON ec.id = u.estado_civil_id
 `;
 
+/** Filtros/paginação de listUsuarios — todos opcionais (ver doc da função). */
+export interface ListUsuariosParams {
+  /** 1-based; informar `page` OU `pageSize` já liga a paginação (ver doc). */
+  page?: number;
+  pageSize?: number;
+  /** Busca livre — só nome e e-mail (setor/função têm os filtros por id abaixo). */
+  busca?: string;
+  setorIds?: string[];
+  funcaoIds?: string[];
+}
+
+export interface ListUsuariosResultado {
+  usuarios: UsuarioDetalhado[];
+  /** Total de linhas que BATEM no filtro (antes do LIMIT) — pro front montar "Página X de Y". */
+  total: number;
+}
+
+/** WHERE compartilhado entre a busca paginada e a contagem — só toca colunas de `users` (u), sem JOIN. */
+function condicoesListaUsuarios(
+  sql: ReturnType<typeof postgres>,
+  params: Pick<ListUsuariosParams, "busca" | "setorIds" | "funcaoIds">,
+) {
+  const busca = params.busca?.trim();
+  return sql`
+    WHERE TRUE
+      ${busca ? sql`AND (u.nome ILIKE ${"%" + busca + "%"} OR u.email ILIKE ${"%" + busca + "%"})` : sql``}
+      ${params.setorIds?.length ? sql`AND u.setor_id = ANY(${params.setorIds}::uuid[])` : sql``}
+      ${params.funcaoIds?.length ? sql`AND u.function_id = ANY(${params.funcaoIds}::uuid[])` : sql``}
+  `;
+}
+
 /**
- * Lista todos os usuários cadastrados, ordenados por nome.
+ * Lista usuários cadastrados, ordenados por nome. Sem `page`/`pageSize`,
+ * devolve todo mundo que bater no filtro (comportamento de sempre — usado
+ * pela visão em quadro e pela busca local da tela de Usuários). Informando
+ * `page` e/ou `pageSize`, pagina DE VERDADE no banco (`LIMIT`/`OFFSET`,
+ * índice em `users(nome)` — ver migration 053) em vez de trazer a tabela
+ * inteira só pra cortar no front; `total` então reflete o total FILTRADO
+ * (antes do corte), não o total geral da tabela — é o que a paginação da
+ * tabela usa pra calcular "Página X de Y".
  */
-export async function listUsuarios(): Promise<UsuarioDetalhado[]> {
+export async function listUsuarios(
+  params: ListUsuariosParams = {},
+): Promise<ListUsuariosResultado> {
   const sql = getDatabase();
+  const temPaginacao = params.page !== undefined || params.pageSize !== undefined;
+  const pagina = Math.max(1, params.page ?? 1);
+  // Teto de 100 — evita que um pageSize absurdo vindo da query string
+  // devolva a tabela inteira de novo, contornando o propósito da paginação.
+  const tamanhoPagina = Math.min(100, Math.max(1, params.pageSize ?? 20));
 
   const rows = await sql<UsuarioRow[]>`
     ${SELECT_USUARIO_DETALHADO(sql)}
+    ${condicoesListaUsuarios(sql, params)}
     ORDER BY u.nome
+    ${temPaginacao ? sql`LIMIT ${tamanhoPagina} OFFSET ${(pagina - 1) * tamanhoPagina}` : sql``}
   `;
 
-  return rows.map((row) => ({
+  const usuarios = rows.map((row) => ({
     ...row,
     fotoUrl: montarAvatarUrl(row.id, row.fotoUrl),
     iniciais: gerarIniciais(row.nome),
   }));
+
+  if (!temPaginacao) {
+    return { usuarios, total: usuarios.length };
+  }
+
+  // Contagem à parte (sem os JOINs pesados de SELECT_USUARIO_DETALHADO —
+  // o filtro só toca colunas de `users`) em vez de COUNT(*) OVER() na
+  // mesma query: mantém SELECT_USUARIO_DETALHADO reaproveitável por
+  // getUsuarioPorId (linha abaixo) sem carregar um total ali também.
+  const [{ total }] = await sql<{ total: number }[]>`
+    SELECT COUNT(*)::int AS total FROM users u ${condicoesListaUsuarios(sql, params)}
+  `;
+  return { usuarios, total };
 }
 
 /** Um aniversariante do mês, pro card do dashboard (/home). */
@@ -1301,9 +1408,19 @@ export async function findOrCreateUsuarioLocal(email: string): Promise<AppUser> 
 
   // Aqui o CPF já pode vir preenchido na hora (inserirUsuarioComLegado
   // acima), então o sync já roda valendo no 1º login desta pessoa.
-  await comSavepoint(() => sincronizarFeriasLegado(id));
-  await comSavepoint(() => sincronizarFeriasAgendadaLegado(id));
-  await comSavepoint(() => sincronizarQualificacoesLegado(id));
+  const usuarioParaLogNovo = { id, email };
+  await comSavepoint(
+    () => sincronizarFeriasLegado(id),
+    aoFalharSyncLogin('feriasLegado', usuarioParaLogNovo),
+  );
+  await comSavepoint(
+    () => sincronizarFeriasAgendadaLegado(id),
+    aoFalharSyncLogin('feriasAgendadaLegado', usuarioParaLogNovo),
+  );
+  await comSavepoint(
+    () => sincronizarQualificacoesLegado(id),
+    aoFalharSyncLogin('qualificacoesLegado', usuarioParaLogNovo),
+  );
 
   return user;
 }

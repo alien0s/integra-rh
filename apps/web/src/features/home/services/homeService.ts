@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { cacheDeLeitura } from '@/lib/cache-leitura'
 import { feriasService } from '@/features/ferias/services'
 import type { Aniversariante, DashboardData, FeriasStatus } from '../types'
 
@@ -85,6 +86,10 @@ async function getFeriasStatus(): Promise<FeriasStatus> {
     ? {
         diasParaFerias: resumo.proximaAprovada.diasParaInicio,
         periodo: resumo.proximaAprovada.periodo,
+        emFerias: resumo.proximaAprovada.emAndamento,
+        dataRetorno: resumo.proximaAprovada.dataRetorno,
+        diasParaRetorno: resumo.proximaAprovada.diasParaRetorno,
+        feriadosAntesDoRetorno: resumo.proximaAprovada.feriadosAntesDoRetorno,
       }
     : { diasParaFerias: null }
 }
@@ -92,13 +97,15 @@ async function getFeriasStatus(): Promise<FeriasStatus> {
 export const homeService = {
   /** Dados completos do dashboard (comunicados, férias e aniversariantes reais). */
   async getDashboardData(): Promise<DashboardData> {
-    const [comunicados, ferias, aniversariantes] = await Promise.all([
-      getComunicadosAtivos(),
-      getFeriasStatus(),
-      getAniversariantesDoMes(),
-    ])
+    return cacheDeLeitura('home:dashboard', async () => {
+      const [comunicados, ferias, aniversariantes] = await Promise.all([
+        getComunicadosAtivos(),
+        getFeriasStatus(),
+        getAniversariantesDoMes(),
+      ])
 
-    return { comunicados, ferias, aniversariantes }
+      return { comunicados, ferias, aniversariantes }
+    })
   },
 
   /**

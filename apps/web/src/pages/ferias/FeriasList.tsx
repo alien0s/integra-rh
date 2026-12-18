@@ -40,6 +40,7 @@ export function FeriasList() {
   const podeGerirFeriados = Boolean(papel && PAPEIS_FERIADOS.has(papel))
   const {
     solicitacoes,
+    isLoading,
     aprovar,
     confirmar,
     sugerirAjuste,
@@ -48,6 +49,7 @@ export function FeriasList() {
     cancelar,
     registrarManual,
     excluir,
+    corrigirDatas,
     recarregar,
   } = useFerias(!apenasPessoal)
   const [tab, setTab] = useState('visao-geral')
@@ -94,6 +96,7 @@ export function FeriasList() {
         <TabsContent value="visao-geral">
           <FeriasOverview
             solicitacoes={solicitacoes}
+            isLoading={isLoading}
             onAprovar={aprovar}
             onConfirmar={confirmar}
             onSugerirAjuste={sugerirAjuste}
@@ -101,6 +104,7 @@ export function FeriasList() {
             onRejeitar={rejeitar}
             onCancelar={cancelar}
             onExcluir={excluir}
+            onCorrigirDatas={corrigirDatas}
             onRegistrarManual={registrarManual}
           />
         </TabsContent>

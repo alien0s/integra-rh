@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { cacheDeLeitura, invalidarCache, obterCache } from '@/lib/cache-leitura'
 import type {
   Entidade,
   EntidadeInput,
@@ -47,6 +48,15 @@ async function lancarErro(response: Response, fallback: string): Promise<never> 
 }
 
 /**
+ * Depois de gravar um cadastro de apoio: descarta as cópias dos cadastros e
+ * das listas de usuários, que mostram o nome do setor, da função etc.
+ */
+function invalidarCadastros(): void {
+  invalidarCache('tabelas:')
+  invalidarCache('usuarios:')
+}
+
+/**
  * Fábrica de um cliente CRUD genérico para um recurso em `/tabelas/<recurso>`.
  * As quatro tabelas de apoio seguem o mesmo contrato REST, então evitamos
  * repetir os mesmos quatro métodos (listar/criar/atualizar/excluir) quatro
@@ -54,13 +64,22 @@ async function lancarErro(response: Response, fallback: string): Promise<never> 
  */
 function criarClienteCrud<T, TInput>(recurso: string) {
   const base = `${API_URL}/tabelas/${recurso}`
+  const chaveCache = `tabelas:${recurso}`
 
   return {
-    async listar(): Promise<T[]> {
-      const response = await fetch(base, { headers: authHeaders() })
-      if (!response.ok) return lancarErro(response, `Falha ao buscar ${recurso}`)
-      const json = (await response.json()) as ApiListResponse<T>
-      return json.data
+    /** Lista com cache (ver cache-leitura.ts): reabrir a tela não espera a API. */
+    listar(): Promise<T[]> {
+      return cacheDeLeitura(chaveCache, async () => {
+        const response = await fetch(base, { headers: authHeaders() })
+        if (!response.ok) return lancarErro(response, `Falha ao buscar ${recurso}`)
+        const json = (await response.json()) as ApiListResponse<T>
+        return json.data
+      })
+    },
+
+    /** Espia (sem buscar) o cache de `listar`. */
+    emCache(): T[] | undefined {
+      return obterCache<T[]>(chaveCache)
     },
 
     async criar(input: TInput): Promise<T> {
@@ -70,6 +89,7 @@ function criarClienteCrud<T, TInput>(recurso: string) {
         body: JSON.stringify(input),
       })
       if (!response.ok) return lancarErro(response, `Falha ao criar registro em ${recurso}`)
+      invalidarCadastros()
       const json = (await response.json()) as ApiResponse<T>
       return json.data
     },
@@ -81,6 +101,7 @@ function criarClienteCrud<T, TInput>(recurso: string) {
         body: JSON.stringify(input),
       })
       if (!response.ok) return lancarErro(response, `Falha ao atualizar registro em ${recurso}`)
+      invalidarCadastros()
       const json = (await response.json()) as ApiResponse<T>
       return json.data
     },
@@ -91,6 +112,7 @@ function criarClienteCrud<T, TInput>(recurso: string) {
         headers: authHeaders(),
       })
       if (!response.ok) return lancarErro(response, `Falha ao excluir registro em ${recurso}`)
+      invalidarCadastros()
     },
   }
 }
@@ -185,23 +207,153 @@ async function definirVisibilidadeModuloSetor(
   return json.data
 }
 
+/** Um vínculo (matrícula) da pessoa no APS, como vem no preview. */
+export interface VinculoAps {
+  idEnrollment: number
+  matricula: string | null
+  entidadeCodigo: string | null
+  entidadeNome: string | null
+  /** Código APS + Entidade — identificador único do vínculo. */
+  chave: string | null
+  /** No escopo do RH: entidade ACEAM e, na 164122, só os deptos 101/102. */
+  noEscopo: boolean
+  motivoForaEscopo: 'FORA_ACEAM' | 'ESCOLA' | null
+  status: string | null
+  dataAdmissao: string | null
+  dataDemissao: string | null
+  departamentoCodigo: string | null
+  departamento: string | null
+  funcao: string | null
+  cpf: string | null
+}
+
+export interface ItemPreviewEntrar {
+  email: string
+  nome: string
+  cpf: string | null
+  chave: string | null
+  vinculos: VinculoAps[]
+}
+
+export interface ItemPreviewUsuario {
+  userId: string
+  email: string
+  nome: string
+  nomeAps: string
+  cpfErp: string | null
+  chaveErp: string | null
+  casouPor: 'CODIGO_APS_ENTIDADE' | 'EMAIL'
+  ultimoLogin: string | null
+  dataDemissao: string | null
+  vinculos: VinculoAps[]
+}
+
+export interface PreviewSincronizacao {
+  geradoEm: string
+  emailsAps: number
+  usuariosErp: number
+  entrar: ItemPreviewEntrar[]
+  sair: ItemPreviewUsuario[]
+  reativar: ItemPreviewUsuario[]
+}
+
+export interface SelecaoSincronizacao {
+  entrar: string[]
+  sair: string[]
+  reativar: string[]
+}
+
+export interface ResultadoAplicacao {
+  criados: { email: string; nome: string }[]
+  inativados: { email: string; nome: string; dataDemissao: string | null }[]
+  reativados: { email: string; nome: string }[]
+  ignorados: { email: string; motivo: string }[]
+  erros: { email: string; mensagem: string }[]
+}
+
+/** Preview (só leitura) da sincronização de funcionários ERP ⇄ APS. */
+async function getPreviewSincronizacao(): Promise<PreviewSincronizacao> {
+  const response = await fetch(`${API_URL}/tabelas/sincronizar-funcionarios/preview`, {
+    headers: authHeaders(),
+  })
+  if (!response.ok) await lancarErro(response, 'Falha ao gerar o preview da sincronização.')
+  return ((await response.json()) as ApiResponse<PreviewSincronizacao>).data
+}
+
+/** Aplica no ERP só o que foi marcado no preview (só ADMIN). */
+async function aplicarSincronizacao(selecao: SelecaoSincronizacao): Promise<ResultadoAplicacao> {
+  const response = await fetch(`${API_URL}/tabelas/sincronizar-funcionarios/aplicar`, {
+    method: 'POST',
+    headers: jsonHeaders(),
+    body: JSON.stringify(selecao),
+  })
+  if (!response.ok) await lancarErro(response, 'Falha ao salvar a sincronização no ERP.')
+  // Criou, inativou ou reativou pessoas: as listas em cache ficaram velhas.
+  invalidarCache('')
+  return ((await response.json()) as ApiResponse<ResultadoAplicacao>).data
+}
+
+/** Campo do cadastro de usuário controlado pelas permissões de edição. */
+export interface CampoEditavelUsuario {
+  codigo: string
+  nome: string
+}
+
+/** Permissão marcada (campo × papel) — sem linha = não pode. */
+export interface PermissaoEdicaoUsuario {
+  campoCodigo: string
+  roleId: string
+  roleCodigo: string
+  roleNome: string
+  podeEditar: boolean
+}
+
+/** Catálogo de campos + permissões de edição por papel (só ADMIN). */
+async function getPermissoesEdicaoUsuario(): Promise<{
+  campos: CampoEditavelUsuario[]
+  permissoes: PermissaoEdicaoUsuario[]
+}> {
+  const response = await fetch(`${API_URL}/tabelas/permissoes-edicao-usuario`, { headers: authHeaders() })
+  if (!response.ok) await lancarErro(response, 'Falha ao carregar as permissões de edição.')
+  return ((await response.json()) as ApiResponse<{ campos: CampoEditavelUsuario[]; permissoes: PermissaoEdicaoUsuario[] }>).data
+}
+
+/** Liga/desliga a edição de um campo para um papel. */
+async function definirPermissaoEdicaoUsuario(
+  campoCodigo: string,
+  roleId: string,
+  podeEditar: boolean,
+): Promise<PermissaoEdicaoUsuario> {
+  const response = await fetch(`${API_URL}/tabelas/permissoes-edicao-usuario/${campoCodigo}/${roleId}`, {
+    method: 'PATCH',
+    headers: jsonHeaders(),
+    body: JSON.stringify({ podeEditar }),
+  })
+  if (!response.ok) await lancarErro(response, 'Falha ao salvar a permissão de edição.')
+  return ((await response.json()) as ApiResponse<PermissaoEdicaoUsuario>).data
+}
+
 export const tabelasService = {
   getEntidades: entidadesCrud.listar,
+  getEntidadesEmCache: entidadesCrud.emCache,
   criarEntidade: entidadesCrud.criar,
   atualizarEntidade: entidadesCrud.atualizar,
   excluirEntidade: entidadesCrud.excluir,
 
   getSetores: setoresCrud.listar,
+  getSetoresEmCache: setoresCrud.emCache,
   criarSetor: setoresCrud.criar,
   atualizarSetor: setoresCrud.atualizar,
   excluirSetor: setoresCrud.excluir,
 
   getFuncoes: funcoesCrud.listar,
+  getFuncoesEmCache: funcoesCrud.emCache,
   criarFuncao: funcoesCrud.criar,
   atualizarFuncao: funcoesCrud.atualizar,
   excluirFuncao: funcoesCrud.excluir,
 
   getPapeis: papeisCrud.listar,
+  getPapeisEmCache: papeisCrud.emCache,
   criarPapel: papeisCrud.criar,
   atualizarPapel: papeisCrud.atualizar,
   excluirPapel: papeisCrud.excluir,
@@ -212,4 +364,10 @@ export const tabelasService = {
 
   getModulosVisibilidadeSetor,
   definirVisibilidadeModuloSetor,
+
+  getPreviewSincronizacao,
+  aplicarSincronizacao,
+
+  getPermissoesEdicaoUsuario,
+  definirPermissaoEdicaoUsuario,
 }

@@ -171,6 +171,10 @@ CREATE POLICY users_criar ON users
   FOR INSERT
   WITH CHECK (current_setting('app.papel', true) = 'ADMIN');
 
+-- Linha inteira: próprio usuário, ADMIN/DP/COORDENADOR DP, ou papel com
+-- alguma permissão em permissoes_edicao_usuario (052 — tabela criada depois;
+-- em instalação nova esta policy é (re)criada pela 052). Quais CAMPOS cada
+-- papel pode mudar é checado na API (lib/permissoesEdicaoUsuario.ts).
 CREATE POLICY users_atualizar ON users
   FOR UPDATE
   USING (

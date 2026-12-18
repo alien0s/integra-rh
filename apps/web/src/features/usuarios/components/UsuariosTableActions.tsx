@@ -43,8 +43,8 @@ interface UsuariosTableActionsProps {
   search: string
   visibleColumns: UsuarioTableColumn[]
   view: UsuarioView
-  /** Usuários a exportar (Excel/PDF). */
-  usuarios: Usuario[]
+  /** Busca a lista completa, na hora de exportar (Excel/PDF). */
+  obterUsuarios: () => Promise<Usuario[]>
   /** Opções do dropdown de setor (dialog de atribuir gerente/criar usuário). */
   setores: OpcaoSelecao[]
   /** Opções do dropdown de entidade (dialog de criar usuário — só ADMIN). */
@@ -80,7 +80,7 @@ export function UsuariosTableActions({
   search,
   visibleColumns,
   view,
-  usuarios,
+  obterUsuarios,
   setores,
   entidades,
   papeis,
@@ -99,7 +99,7 @@ export function UsuariosTableActions({
 
   async function exportar(gerar: (lista: Usuario[]) => Promise<void>) {
     try {
-      await gerar(usuarios)
+      await gerar(await obterUsuarios())
     } catch {
       toast({
         title: 'Não foi possível exportar os usuários',

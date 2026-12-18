@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { cacheDeLeitura, invalidarCache, obterCache } from '@/lib/cache-leitura'
 import type {
   CursoQualificacao,
   EditarFormacaoInput,
@@ -50,41 +51,62 @@ function resolverAvatar(url: string): string {
   return `${API_URL}${url}`
 }
 
-interface MinhasQualificacoes {
+export interface MinhasQualificacoes {
   formacoes: FormacaoAcademica[]
   cursos: CursoQualificacao[]
   idiomas: Idioma[]
 }
 
+/** Espia (sem buscar) o cache de `getResumo` — ver cache-leitura.ts. */
+export function peekResumo(): QualificacoesResumo | undefined {
+  return obterCache('cursos:resumo')
+}
+
+/** Espia (sem buscar) o cache de `getFuncionarios` — ver cache-leitura.ts. */
+export function peekFuncionarios(): FuncionarioQualificacoes[] | undefined {
+  return obterCache('cursos:funcionarios')
+}
+
+/** Espia (sem buscar) o cache de `getMinhas` — ver cache-leitura.ts. */
+export function peekMinhas(): MinhasQualificacoes | undefined {
+  return obterCache('cursos:minhas')
+}
+
 export const cursosService = {
   /** Estatísticas agregadas (cards do topo da Visão geral). */
   async getResumo(): Promise<QualificacoesResumo> {
-    const response = await fetch(`${API_URL}/qualificacoes/resumo`, {
-      headers: authHeaders(),
+    return cacheDeLeitura('cursos:resumo', async () => {
+      const response = await fetch(`${API_URL}/qualificacoes/resumo`, {
+        headers: authHeaders(),
+      })
+      if (!response.ok) return lancarErro(response, 'Falha ao buscar o resumo')
+      const json = (await response.json()) as ApiResponse<QualificacoesResumo>
+      return json.data
     })
-    if (!response.ok) return lancarErro(response, 'Falha ao buscar o resumo')
-    const json = (await response.json()) as ApiResponse<QualificacoesResumo>
-    return json.data
   },
 
   /** Colaboradores com a contagem de qualificações aprovadas (tabela da Visão geral). */
   async getFuncionarios(): Promise<FuncionarioQualificacoes[]> {
-    const response = await fetch(`${API_URL}/qualificacoes/funcionarios`, {
-      headers: authHeaders(),
+    return cacheDeLeitura('cursos:funcionarios', async () => {
+      const response = await fetch(`${API_URL}/qualificacoes/funcionarios`, {
+        headers: authHeaders(),
+      })
+      if (!response.ok) return lancarErro(response, 'Falha ao buscar funcionários')
+      const json = (await response.json()) as ApiListResponse<FuncionarioQualificacoes>
+      return json.data.map((f) => ({ ...f, fotoUrl: resolverAvatar(f.fotoUrl) }))
     })
-    if (!response.ok) return lancarErro(response, 'Falha ao buscar funcionários')
-    const json = (await response.json()) as ApiListResponse<FuncionarioQualificacoes>
-    return json.data.map((f) => ({ ...f, fotoUrl: resolverAvatar(f.fotoUrl) }))
   },
 
   /** Minhas qualificações (aba Pessoal — inclui pendentes/recusadas). */
   async getMinhas(): Promise<MinhasQualificacoes> {
-    const response = await fetch(`${API_URL}/qualificacoes/minhas`, {
-      headers: authHeaders(),
+    return cacheDeLeitura('cursos:minhas', async () => {
+      const response = await fetch(`${API_URL}/qualificacoes/minhas`, {
+        headers: authHeaders(),
+      })
+      if (!response.ok) return lancarErro(response, 'Falha ao buscar suas qualificações')
+      const json = (await response.json()) as ApiResponse<MinhasQualificacoes>
+      return json.data
     })
-    if (!response.ok) return lancarErro(response, 'Falha ao buscar suas qualificações')
-    const json = (await response.json()) as ApiResponse<MinhasQualificacoes>
-    return json.data
   },
 
   /** Qualificações aprovadas de outro colaborador (linha expandida da tabela). */
@@ -105,6 +127,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao cadastrar a formação')
     const json = (await response.json()) as ApiResponse<FormacaoAcademica>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -114,6 +137,7 @@ export const cursosService = {
       headers: authHeaders(),
     })
     if (!response.ok) return lancarErro(response, 'Falha ao excluir a formação')
+    invalidarCache('cursos:')
   },
 
   /** Edita os campos de uma formação já cadastrada (volta como pendente). */
@@ -125,6 +149,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao salvar as alterações')
     const json = (await response.json()) as ApiResponse<FormacaoAcademica>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -136,6 +161,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao cadastrar o registro')
     const json = (await response.json()) as ApiResponse<CursoQualificacao>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -145,6 +171,7 @@ export const cursosService = {
       headers: authHeaders(),
     })
     if (!response.ok) return lancarErro(response, 'Falha ao excluir o registro')
+    invalidarCache('cursos:')
   },
 
   async criarOuAtualizarIdioma(input: NovoIdiomaInput): Promise<Idioma> {
@@ -155,6 +182,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao cadastrar o idioma')
     const json = (await response.json()) as ApiResponse<Idioma>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -164,6 +192,7 @@ export const cursosService = {
       headers: authHeaders(),
     })
     if (!response.ok) return lancarErro(response, 'Falha ao excluir o idioma')
+    invalidarCache('cursos:')
   },
 
   /** Envia (ou troca) o diploma/comprovante de uma formação acadêmica. */
@@ -177,6 +206,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao enviar o diploma')
     const json = (await response.json()) as ApiResponse<FormacaoAcademica>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -200,6 +230,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao enviar o certificado')
     const json = (await response.json()) as ApiResponse<CursoQualificacao>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -261,6 +292,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao aprovar a formação')
     const json = (await response.json()) as ApiResponse<FormacaoAcademica>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -272,6 +304,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao recusar a formação')
     const json = (await response.json()) as ApiResponse<FormacaoAcademica>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -282,6 +315,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao aprovar o registro')
     const json = (await response.json()) as ApiResponse<CursoQualificacao>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -293,6 +327,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao recusar o registro')
     const json = (await response.json()) as ApiResponse<CursoQualificacao>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -303,6 +338,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao aprovar o idioma')
     const json = (await response.json()) as ApiResponse<Idioma>
+    invalidarCache('cursos:')
     return json.data
   },
 
@@ -314,6 +350,7 @@ export const cursosService = {
     })
     if (!response.ok) return lancarErro(response, 'Falha ao recusar o idioma')
     const json = (await response.json()) as ApiResponse<Idioma>
+    invalidarCache('cursos:')
     return json.data
   },
 }

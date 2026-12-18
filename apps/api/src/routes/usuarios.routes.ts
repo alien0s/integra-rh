@@ -1,6 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { rodaComoUsuario } from "../lib/database.js";
+import { getDatabase, rodaComoUsuario } from "../lib/database.js";
+import {
+  camposAlteradosNoPatch,
+  camposEditaveisPorPapel,
+  nomeDoCampo,
+} from "../lib/permissoesEdicaoUsuario.js";
 import { bloquearColaborador, exigirPapeis } from "../plugins/auth.js";
 import {
   atribuirGerente,
@@ -73,27 +78,96 @@ async function bloquearColaboradorForaDoProprioPerfil(
   }
 }
 
+
+/**
+ * Guarda das rotas /usuarios/:usuarioId/setores: o papel precisa ter a
+ * permissão de edição do campo "setores" (Sistema → Permissões; ADMIN sempre
+ * pode), nunca sobre o próprio cadastro, e o vínculo (:id) tem que ser
+ * mesmo daquele usuário.
+ */
+async function exigirPermissaoSetores(
+  request: FastifyRequest<{ Params: { usuarioId: string; id?: string } }>,
+  reply: FastifyReply,
+) {
+  const papel = request.user.papelCodigo;
+  if (papel === undefined || papel === "ADMIN") return;
+  if (request.params.usuarioId === request.user.id) {
+    return reply.code(403).send({ message: "Você não pode editar o próprio cadastro por aqui." });
+  }
+  const permitidos = await camposEditaveisPorPapel(papel);
+  if (!permitidos.includes("setores")) {
+    return reply.code(403).send({ message: "Sem permissão para editar: Setores." });
+  }
+  if (request.params.id) {
+    const [v] = await getDatabase()<{ user_id: string }[]>`
+      SELECT user_id FROM user_setor WHERE id = ${request.params.id}
+    `;
+    if (!v || v.user_id !== request.params.usuarioId) {
+      return reply.code(404).send({ message: "Vínculo não encontrado." });
+    }
+  }
+}
+
 export async function usuariosRoutes(app: FastifyInstance) {
   /**
    * GET /usuarios
-   * Lista todos os usuários cadastrados. Campos sensíveis (CPF, salário,
-   * conta bancária, PIS, data de nascimento, sexo, estado civil, cidade/UF)
-   * só vêm preenchidos pra RH/DP/ADMIN — os demais papéis veem null nesses
+   * Lista usuários cadastrados. Campos sensíveis (CPF, salário, conta
+   * bancária, PIS, data de nascimento, sexo, estado civil, cidade/UF) só
+   * vêm preenchidos pra RH/DP/ADMIN — os demais papéis veem null nesses
    * campos, exceto na própria linha (ver `mascararCamposSensiveis`).
+   *
+   * Sem `page`/`pageSize`: devolve todo mundo (comportamento de sempre —
+   * usado pela visão em quadro e pela busca local da tela). Com
+   * `page`/`pageSize`: pagina DE VERDADE no banco (ver listUsuarios,
+   * lib/usuarios.ts) — usado pela paginação da visão em tabela, que também
+   * pode mandar `busca`/`setorIds`/`funcaoIds` (ids separados por vírgula)
+   * pro filtro valer sobre a base inteira, não só a página carregada.
    */
-  app.get<{ Reply: ApiListResponse<UsuarioDetalhado> }>(
+  app.get<{
+    Querystring: {
+      page?: number;
+      pageSize?: number;
+      busca?: string;
+      setorIds?: string;
+      funcaoIds?: string;
+    };
+    Reply: ApiListResponse<UsuarioDetalhado>;
+  }>(
     "/usuarios",
     {
       onRequest: [app.authenticate, bloquearColaborador],
-      schema: { tags: ["Usuários"], summary: "Lista todos os usuários" },
+      schema: {
+        tags: ["Usuários"],
+        summary: "Lista usuários (com paginação opcional)",
+        querystring: {
+          type: "object",
+          properties: {
+            page: { type: "integer", minimum: 1 },
+            pageSize: { type: "integer", minimum: 1, maximum: 100 },
+            busca: { type: "string" },
+            // Ids separados por vírgula (ex.: "uuid1,uuid2") — evita depender
+            // de como o parser de querystring lida com parâmetro repetido.
+            setorIds: { type: "string" },
+            funcaoIds: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
     },
     async (request) => {
       return rodaComoUsuario(request.user, async () => {
-        const usuarios = await listUsuarios();
+        const { page, pageSize, busca, setorIds, funcaoIds } = request.query;
+        const { usuarios, total } = await listUsuarios({
+          page,
+          pageSize,
+          busca,
+          setorIds: setorIds ? setorIds.split(",").filter(Boolean) : undefined,
+          funcaoIds: funcaoIds ? funcaoIds.split(",").filter(Boolean) : undefined,
+        });
         const mascarados = usuarios.map((usuario) =>
           mascararCamposSensiveis(usuario, request.user),
         );
-        return { data: mascarados, total: mascarados.length };
+        return { data: mascarados, total };
       });
     },
   );
@@ -144,6 +218,12 @@ export async function usuariosRoutes(app: FastifyInstance) {
    * `bloquearColaborador`: presença não é um dado sensível de outra pessoa,
    * é a própria atividade de quem chama). O front dispara isso periodicamente
    * enquanto a aba está visível (ver useAuth/AuthContext no front).
+   *
+   * Durante personificação, `request.user.id` é o ALVO personificado (o
+   * token assume a identidade dele) — sem este desvio, cada heartbeat do
+   * admin marcaria a pessoa personificada como online, mesmo que ela não
+   * esteja logada de verdade. `personificadoPor.id` é o admin de verdade;
+   * é a presença DELE que o heartbeat reflete nesse caso.
    */
   app.post<{ Reply: undefined }>(
     "/usuarios/presenca",
@@ -153,7 +233,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       return rodaComoUsuario(request.user, async () => {
-        await registrarPresenca(request.user.id);
+        await registrarPresenca(request.user.personificadoPor?.id ?? request.user.id);
         return reply.code(204).send(undefined);
       });
     },
@@ -327,13 +407,13 @@ export async function usuariosRoutes(app: FastifyInstance) {
    * mudança no APS (ver notificarDpParaAtualizarAps) — ele deixa de ser
    * sobrescrito pelo APS no próximo login.
    *
-   * Restrita a ADMIN (`exigirPapeis()` sem argumentos — mesma convenção de
-   * tabelas.routes.ts) e nunca sobre o próprio usuário logado: esta rota
-   * grava `roleCodigo`, então qualquer papel abaixo disso poderia se
-   * auto-promover a ADMIN antes desta checagem existir. Espelha
-   * `podeEditarUsuario` (apps/web/src/features/usuarios/lib/permissoes.ts)
-   * — lá isso já era só UX; agora vale de verdade aqui também. Auto-edição
-   * de contato (telefone) continua liberada para todos via PATCH /auth/me.
+   * Permissão CAMPO A CAMPO por papel (Sistema → Permissões, ver
+   * lib/permissoesEdicaoUsuario.ts): cada campo que o body MUDA precisa estar
+   * liberado pro papel de quem edita; ADMIN pode tudo. Nunca sobre o próprio
+   * usuário logado (auto-promoção) e, pra quem não é ADMIN, nunca dar o papel
+   * ADMIN nem mexer num usuário ADMIN. Espelha `podeEditarUsuario`/
+   * `camposEditaveisUsuario` no front (features/usuarios/lib/permissoes.ts).
+   * Auto-edição de contato (telefone) continua via PATCH /auth/me.
    */
   app.patch<{
     Params: { usuarioId: string };
@@ -342,10 +422,10 @@ export async function usuariosRoutes(app: FastifyInstance) {
   }>(
     "/usuarios/:usuarioId",
     {
-      onRequest: [app.authenticate, exigirPapeis()],
+      onRequest: [app.authenticate],
       schema: {
         tags: ["Usuários"],
-        summary: "Atualiza telefone, setor, função, papel ou tipo de vínculo (ADMIN)",
+        summary: "Atualiza telefone, setor, função, papel ou tipo de vínculo (conforme permissão do papel)",
         body: {
           type: "object",
           properties: {
@@ -371,6 +451,29 @@ export async function usuariosRoutes(app: FastifyInstance) {
       }
 
       return rodaComoUsuario(request.user, async () => {
+        const papel = request.user.papelCodigo;
+        if (papel !== undefined && papel !== "ADMIN") {
+          const alterados = await camposAlteradosNoPatch(request.params.usuarioId, request.body);
+          if (!alterados) {
+            return reply.code(404).send({ message: "Usuário não encontrado" });
+          }
+          const permitidos = new Set(await camposEditaveisPorPapel(papel));
+          const negados = alterados.filter((c) => !permitidos.has(c));
+          if (negados.length > 0) {
+            return reply.code(403).send({
+              message: `Sem permissão para editar: ${negados.map(nomeDoCampo).join(", ")}.`,
+            });
+          }
+          // Mesmo com permissão no campo "papel", só ADMIN cria/edita ADMIN.
+          const [alvo] = await getDatabase()<{ codigo: string | null }[]>`
+            SELECT r.codigo FROM users u LEFT JOIN roles r ON r.id = u.role_id
+            WHERE u.id = ${request.params.usuarioId}
+          `;
+          if (alvo?.codigo === "ADMIN" || (alterados.includes("papel") && request.body.roleCodigo === "ADMIN")) {
+            return reply.code(403).send({ message: "Só um ADMIN pode conceder ou alterar o papel ADMIN." });
+          }
+        }
+
         const usuario = await atualizarUsuario(
           request.params.usuarioId,
           request.body,
@@ -565,8 +668,8 @@ export async function usuariosRoutes(app: FastifyInstance) {
    * Fase 1 da remoção de users.setor_id (migration 040) — pessoas que
    * respondem por mais de um setor. users.setor_id continua existindo e
    * sendo o que a aprovação/chefia leem hoje; isto aqui só gerencia os
-   * vínculos extras. ADMIN-only, mesma convenção do PATCH /usuarios/:id
-   * (setor_id também só é editável por ADMIN). */
+   * vínculos extras. Exige a permissão do campo "setores" (ADMIN sempre
+   * pode) — ver exigirPermissaoSetores. */
 
   app.get<{
     Params: { usuarioId: string };
@@ -574,7 +677,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
   }>(
     "/usuarios/:usuarioId/setores",
     {
-      onRequest: [app.authenticate, exigirPapeis()],
+      onRequest: [app.authenticate, exigirPermissaoSetores],
       schema: {
         tags: ["Usuários"],
         summary: "Lista os setores vinculados a um usuário",
@@ -593,7 +696,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
   }>(
     "/usuarios/:usuarioId/setores",
     {
-      onRequest: [app.authenticate, exigirPapeis()],
+      onRequest: [app.authenticate, exigirPermissaoSetores],
       schema: {
         tags: ["Usuários"],
         summary: "Vincula um setor a mais a um usuário",
@@ -635,7 +738,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
   }>(
     "/usuarios/:usuarioId/setores/:id",
     {
-      onRequest: [app.authenticate, exigirPapeis()],
+      onRequest: [app.authenticate, exigirPermissaoSetores],
       schema: {
         tags: ["Usuários"],
         summary: "Troca qual setor é o principal do usuário",
@@ -673,7 +776,7 @@ export async function usuariosRoutes(app: FastifyInstance) {
   }>(
     "/usuarios/:usuarioId/setores/:id",
     {
-      onRequest: [app.authenticate, exigirPapeis()],
+      onRequest: [app.authenticate, exigirPermissaoSetores],
       schema: {
         tags: ["Usuários"],
         summary: "Remove um vínculo de setor do usuário",

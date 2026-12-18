@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { cacheDeLeitura, invalidarCache, obterCache } from '@/lib/cache-leitura'
 import { esquecerRequisicoesEmAndamento, requisicaoUnica } from '@/lib/requisicao-unica'
 import type {
   AdicionarUsuarioSetorInput,
@@ -59,21 +60,74 @@ interface ApiListResponse<T> {
   total: number
 }
 
+/** Filtros/paginação de getUsuarios — todos opcionais (espelha ListUsuariosParams da API). */
+export interface GetUsuariosParams {
+  page?: number
+  pageSize?: number
+  busca?: string
+  setorIds?: string[]
+  funcaoIds?: string[]
+}
+
+export interface ListaUsuariosResultado {
+  usuarios: Usuario[]
+  total: number
+}
+
+/** Monta a query string de `getUsuarios` a partir dos parâmetros (e a chave de cache, com o prefixo). */
+function queryListaUsuarios(params: GetUsuariosParams): string {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.pageSize !== undefined) query.set('pageSize', String(params.pageSize))
+  if (params.busca) query.set('busca', params.busca)
+  if (params.setorIds?.length) query.set('setorIds', params.setorIds.join(','))
+  if (params.funcaoIds?.length) query.set('funcaoIds', params.funcaoIds.join(','))
+  return query.toString()
+}
+
+/**
+ * Depois de gravar uma pessoa (cadastro, foto, setor...): descarta todo o
+ * cache de leitura, não só o de Usuários, porque nome, foto e setor aparecem
+ * também em Férias, Cursos, Presença no culto e na Home.
+ */
+function invalidarAposGravarPessoa(): void {
+  invalidarCache('')
+}
+
+/** Espia (sem buscar) o cache de `getUsuarios` pros mesmos parâmetros — ver cache-leitura.ts. */
+export function peekUsuarios(params: GetUsuariosParams = {}): ListaUsuariosResultado | undefined {
+  return obterCache(`usuarios:lista:${queryListaUsuarios(params)}`)
+}
+
 export const usuariosService = {
   /**
-   * Busca a lista completa de usuários.
+   * Busca usuários. Sem argumentos, devolve todo mundo (comportamento de
+   * sempre — visão em quadro, modal de edição, etc.). Com `page`/`pageSize`,
+   * pagina DE VERDADE no banco (ver listUsuarios, apps/api/src/lib/usuarios.ts)
+   * — usado pela paginação da visão em tabela.
    */
-  async getUsuarios(): Promise<Usuario[]> {
-    const response = await fetch(`${API_URL}/usuarios`, {
-      headers: authHeaders(),
+  async getUsuarios(
+    params: GetUsuariosParams = {},
+    signal?: AbortSignal,
+  ): Promise<ListaUsuariosResultado> {
+    const queryString = queryListaUsuarios(params)
+
+    return cacheDeLeitura(`usuarios:lista:${queryString}`, async () => {
+      const response = await fetch(`${API_URL}/usuarios${queryString ? `?${queryString}` : ''}`, {
+        headers: authHeaders(),
+        signal,
+      })
+
+      if (!response.ok) {
+        throw new Error('Falha ao buscar usuários')
+      }
+
+      const json = (await response.json()) as ApiListResponse<Usuario>
+      return {
+        usuarios: json.data.map((u) => ({ ...u, fotoUrl: resolverFotoUrl(u.fotoUrl) })),
+        total: json.total,
+      }
     })
-
-    if (!response.ok) {
-      throw new Error('Falha ao buscar usuários')
-    }
-
-    const json = (await response.json()) as ApiListResponse<Usuario>
-    return json.data.map((u) => ({ ...u, fotoUrl: resolverFotoUrl(u.fotoUrl) }))
   },
 
   /**
@@ -127,6 +181,7 @@ export const usuariosService = {
       throw new Error('Falha ao enviar a foto')
     }
     esquecerRequisicoesEmAndamento()
+    invalidarAposGravarPessoa()
 
     const json = (await response.json()) as { url: string }
     // ?t=timestamp fura o cache do navegador para exibir a foto nova na hora
@@ -162,6 +217,7 @@ export const usuariosService = {
     }
 
     const json = (await response.json()) as { data: ResultadoImportacao }
+    invalidarAposGravarPessoa()
     return json.data
   },
 
@@ -180,6 +236,7 @@ export const usuariosService = {
         | null
       throw new Error(corpo?.message ?? 'Falha ao excluir o usuário')
     }
+    invalidarAposGravarPessoa()
   },
 
   /**
@@ -195,6 +252,7 @@ export const usuariosService = {
       throw new Error('Falha ao remover a foto')
     }
     esquecerRequisicoesEmAndamento()
+    invalidarAposGravarPessoa()
   },
 
   /**
@@ -249,6 +307,7 @@ export const usuariosService = {
       throw new Error(erro?.message ?? 'Falha ao atualizar usuário')
     }
     esquecerRequisicoesEmAndamento()
+    invalidarAposGravarPessoa()
 
     const json = (await response.json()) as ApiResponse<Usuario>
     return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
@@ -275,6 +334,7 @@ export const usuariosService = {
       throw new Error(erro?.message ?? 'Falha ao atribuir gerente')
     }
 
+    invalidarAposGravarPessoa()
     const json = (await response.json()) as ApiResponse<Usuario>
     return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
   },
@@ -294,6 +354,7 @@ export const usuariosService = {
       throw new Error(erro?.message ?? 'Falha ao criar usuário')
     }
 
+    invalidarAposGravarPessoa()
     const json = (await response.json()) as ApiResponse<Usuario>
     return { ...json.data, fotoUrl: resolverFotoUrl(json.data.fotoUrl) }
   },
@@ -357,6 +418,7 @@ export const usuariosService = {
       throw new Error(erro?.message ?? 'Falha ao vincular o setor')
     }
 
+    invalidarAposGravarPessoa()
     const json = (await response.json()) as ApiResponse<UsuarioSetorVinculo>
     return json.data
   },
@@ -372,5 +434,6 @@ export const usuariosService = {
       const erro = (await response.json().catch(() => null)) as { message?: string } | null
       throw new Error(erro?.message ?? 'Falha ao remover o vínculo de setor')
     }
+    invalidarAposGravarPessoa()
   },
 }

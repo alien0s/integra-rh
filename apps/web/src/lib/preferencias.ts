@@ -129,6 +129,43 @@ export function usePreferenciaFiltroFuncoesUsuarios(): [string[], (valores: stri
   return useListaPersistida(USUARIOS_FILTRO_FUNCOES_KEY)
 }
 
+const USUARIOS_TAMANHO_PAGINA_KEY = 'pref_usuarios_tamanho_pagina'
+const TAMANHOS_PAGINA_USUARIOS_VALIDOS = [10, 25, 50] as const
+const TAMANHO_PAGINA_USUARIOS_PADRAO = 10
+
+/** Lê o tamanho de página salvo (default 10). Tolerante a valor ausente/corrompido. */
+function getTamanhoPaginaUsuarios(): number {
+  try {
+    const bruto = Number(localStorage.getItem(USUARIOS_TAMANHO_PAGINA_KEY))
+    return (TAMANHOS_PAGINA_USUARIOS_VALIDOS as readonly number[]).includes(bruto)
+      ? bruto
+      : TAMANHO_PAGINA_USUARIOS_PADRAO
+  } catch {
+    return TAMANHO_PAGINA_USUARIOS_PADRAO
+  }
+}
+
+/** Salva o tamanho de página da tabela de Usuários. */
+function setTamanhoPaginaUsuarios(valor: number): void {
+  try {
+    localStorage.setItem(USUARIOS_TAMANHO_PAGINA_KEY, String(valor))
+  } catch {
+    /* localStorage indisponível: ignora (mantém só em memória) */
+  }
+}
+
+/** Itens por página da tabela de Usuários (persistido no localStorage). */
+export function usePreferenciaTamanhoPaginaUsuarios(): [number, (valor: number) => void] {
+  const [tamanho, setTamanhoState] = useState(getTamanhoPaginaUsuarios)
+
+  const alterar = useCallback((novo: number) => {
+    setTamanhoPaginaUsuarios(novo)
+    setTamanhoState(novo)
+  }, [])
+
+  return [tamanho, alterar]
+}
+
 /* ── Filtro Férias/Folga da Visão geral de Férias ──────────────────────────── */
 
 const FERIAS_FILTRO_TIPO_KEY = 'pref_ferias_filtro_tipo'

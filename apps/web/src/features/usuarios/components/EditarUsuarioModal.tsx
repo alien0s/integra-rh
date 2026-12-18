@@ -13,6 +13,8 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useAuthUser } from '@/features/auth/hooks'
+import { camposEditaveisSobre, type CampoEditavelUsuario } from '@/features/usuarios/lib/permissoes'
 import {
   Select,
   SelectContent,
@@ -102,8 +104,9 @@ function codigoEstadoCivilPorNome(nome: string | null | undefined): string {
  * pai passa um `usuario` (ver a prop). Quem abre o gatilho ("Editar") é
  * `UsuarioPerfilHeader.tsx`/`UsuarioPerfilConteudo.tsx` (perfil de alguém) e
  * `UsuariosTable.tsx` (lista) — ambos condicionam a exibição do botão a
- * `podeEditarUsuario` (features/usuarios/lib/permissoes.ts): por enquanto só
- * ADMIN, e nunca sobre o próprio usuário logado (exceto o fluxo separado
+ * `podeEditarUsuario` (features/usuarios/lib/permissoes.ts): papel com ao
+ * menos um campo liberado em Sistema → Permissões (ADMIN tudo), e nunca
+ * sobre o próprio usuário logado. Cada campo sem permissão fica travado aqui (exceto o fluxo separado
  * `apenasContato`, que é o COLABORADOR editando o próprio telefone e estado
  * civil em "Meu perfil" — não é afetado por essa regra).
  */
@@ -125,6 +128,19 @@ export function EditarUsuarioModal({
     papelCodigo: '',
     estadoCivilCodigo: '',
   })
+
+  // Permissão campo a campo (Sistema → Permissões). No modo `apenasContato`
+  // (o próprio colaborador em "Meu perfil") vale a regra de autoatendimento.
+  const usuarioLogado = useAuthUser()
+  const camposLiberados = useMemo(
+    () => camposEditaveisSobre(usuarioLogado, usuario),
+    [usuarioLogado, usuario],
+  )
+  const pode = (campo: CampoEditavelUsuario) => apenasContato || camposLiberados.has(campo)
+  const podeSetores = !apenasContato && camposLiberados.has('setores')
+  // Só ADMIN oferece/edita o papel ADMIN (a API também recusa).
+  const editorEhAdmin = !usuarioLogado?.papelCodigo || usuarioLogado.papelCodigo === 'ADMIN'
+  const papeisOferecidos = editorEhAdmin ? papeis : papeis.filter((p) => p.codigo !== 'ADMIN')
 
   // Valores iniciais (para detectar alterações e habilitar o Salvar).
   const initial = useMemo<FormState>(
@@ -166,7 +182,7 @@ export function EditarUsuarioModal({
     setSetoresSelecionados([])
     setNovoSetorId('')
     setErroSetor(null)
-    if (!usuarioId || apenasContato) return
+    if (!usuarioId || apenasContato || !podeSetores) return
 
     let cancelado = false
     setCarregandoSetores(true)
@@ -186,7 +202,7 @@ export function EditarUsuarioModal({
     return () => {
       cancelado = true
     }
-  }, [usuarioId, apenasContato])
+  }, [usuarioId, apenasContato, podeSetores])
 
   /** Nome de um setor já vinculado (vinculos) ou só disponível (setores). */
   function nomeDoSetor(setorId: string): string {
@@ -289,6 +305,7 @@ export function EditarUsuarioModal({
             <div className="flex flex-col gap-2">
               <Label>Entidade</Label>
               <Select
+                disabled={!pode('entidade')}
                 value={form.entidadeId}
                 onValueChange={(value) =>
                   setForm((f) => ({ ...f, entidadeId: value }))
@@ -312,6 +329,7 @@ export function EditarUsuarioModal({
             <Label htmlFor="telefone">Telefone</Label>
             <Input
               id="telefone"
+              disabled={!pode('telefone')}
               value={form.telefone}
               inputMode="tel"
               maxLength={19}
@@ -351,6 +369,11 @@ export function EditarUsuarioModal({
           {!apenasContato && (
             <div className="flex flex-col gap-2">
               <Label>Setores</Label>
+              {!podeSetores ? (
+                <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                  {usuario?.setor || '—'}
+                </div>
+              ) : (
               <div className="flex flex-col gap-2 rounded-md border p-3">
                 {carregandoSetores ? (
                   <BlocosSkeleton quantidade={1} blocoClassName="h-8 w-44" />
@@ -397,6 +420,7 @@ export function EditarUsuarioModal({
                   </div>
                 )}
               </div>
+              )}
             </div>
           )}
 
@@ -404,6 +428,7 @@ export function EditarUsuarioModal({
             <div className="flex flex-col gap-2">
               <Label>Função</Label>
               <Select
+                disabled={!pode('funcao')}
                 value={form.funcaoId}
                 onValueChange={(value) =>
                   setForm((f) => ({ ...f, funcaoId: value }))
@@ -427,6 +452,7 @@ export function EditarUsuarioModal({
             <div className="flex flex-col gap-2">
               <Label>Papel</Label>
               <Select
+                disabled={!pode('papel') || (!editorEhAdmin && form.papelCodigo === 'ADMIN')}
                 value={form.papelCodigo}
                 onValueChange={(value) =>
                   setForm((f) => ({ ...f, papelCodigo: value }))
@@ -436,7 +462,7 @@ export function EditarUsuarioModal({
                   <SelectValue placeholder="Selecione o papel" />
                 </SelectTrigger>
                 <SelectContent>
-                  {papeis.map((papel) => (
+                  {(form.papelCodigo === 'ADMIN' ? papeis : papeisOferecidos).map((papel) => (
                     <SelectItem key={papel.codigo} value={papel.codigo}>
                       {papel.nome}
                     </SelectItem>

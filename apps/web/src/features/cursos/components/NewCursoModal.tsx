@@ -216,6 +216,13 @@ export function NewCursoModal({ children, categoria, onCriar }: NewCursoModalPro
         duration: 4000,
       })
     } catch (error) {
+      logsService.reportarErro({
+        modulo: 'cursos',
+        rota: 'NewCursoModal.handleSubmit',
+        codigo: 'CADASTRO_CURSO_FALHOU',
+        mensagem: error instanceof Error ? error.message : 'Falha ao salvar o curso',
+        stack: error instanceof Error ? (error.stack ?? null) : null,
+      })
       toast({
         title: 'Não foi possível cadastrar',
         description: error instanceof Error ? error.message : 'Tente novamente.',

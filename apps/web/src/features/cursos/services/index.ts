@@ -1,1 +1,1 @@
-export { cursosService } from './cursosService'
+export { cursosService, peekFuncionarios, peekMinhas, peekResumo } from './cursosService'

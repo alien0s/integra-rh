@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { presencaCultoService } from '../services/presencaCultoService'
+import { peekCalendario, peekEquipe, presencaCultoService } from '../services/presencaCultoService'
 import type { DetalheMembro, MembroEquipe, TipoJustificativa } from '../types'
 
 /**
@@ -12,9 +12,17 @@ export function useEquipePresenca() {
   const [ano, setAno] = useState(agora.getFullYear())
   const [mes, setMes] = useState(agora.getMonth() + 1)
 
-  const [membros, setMembros] = useState<MembroEquipe[]>([])
-  const [diasDeCulto, setDiasDeCulto] = useState<string[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Já em cache? Começa com o dado na mão — sem isso, toda entrada na aba
+  // piscava o skeleton à toa mesmo quando a resposta vinha da memória.
+  const membrosEmCache = peekEquipe(ano, mes)
+  const diasEmCache = peekCalendario(ano, mes)
+  const emCache = membrosEmCache !== undefined && diasEmCache !== undefined
+
+  const [membros, setMembros] = useState<MembroEquipe[]>(membrosEmCache ?? [])
+  const [diasDeCulto, setDiasDeCulto] = useState<string[]>(
+    diasEmCache?.map((d) => d.data) ?? [],
+  )
+  const [isLoading, setIsLoading] = useState(!emCache)
   const [error, setError] = useState<string | null>(null)
 
   const [membroId, setMembroId] = useState<string | null>(null)
@@ -22,7 +30,15 @@ export function useEquipePresenca() {
   const [carregandoDetalhe, setCarregandoDetalhe] = useState(false)
 
   const carregar = useCallback(async () => {
-    setIsLoading(true)
+    const mCache = peekEquipe(ano, mes)
+    const dCache = peekCalendario(ano, mes)
+    if (mCache !== undefined && dCache !== undefined) {
+      setMembros(mCache)
+      setDiasDeCulto(dCache.map((d) => d.data))
+      setIsLoading(false)
+    } else {
+      setIsLoading(true)
+    }
     setError(null)
     try {
       const [lista, dias] = await Promise.all([

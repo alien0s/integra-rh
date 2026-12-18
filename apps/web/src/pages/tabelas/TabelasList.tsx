@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Database, Settings2, Table2 } from 'lucide-react'
+import { Database, RefreshCw, Settings2, ShieldCheck, Table2 } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -8,7 +8,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useUsuarios } from '@/features/usuarios/hooks'
 
 import { AppLayout } from '@/features/app/components/AppLayout'
-import { ModulosVisibilidadeAdmin, RegistrosCard } from '@/features/tabelas/components'
+import { useAuthUser } from '@/features/auth/hooks/useAuthUser'
+import {
+  ModulosVisibilidadeAdmin,
+  PermissoesEdicaoUsuarioAdmin,
+  RegistrosCard,
+  SincronizacaoFuncionarios,
+} from '@/features/tabelas/components'
 import {
   useEntidades,
   useFuncoes,
@@ -52,6 +58,8 @@ export function TabelasList() {
   const usuariosState = useUsuarios()
   const funcoesState = useFuncoes()
   const papeisState = usePapeis()
+  // Sincronização com o APS: só ADMIN (a rota também exige).
+  const isAdmin = useAuthUser()?.papelCodigo === 'ADMIN'
 
   const tabelas = [
     { id: 'entidades', nome: 'Entidades', total: entidadesState.entidades.length, carregando: entidadesState.isLoading, erro: entidadesState.error },
@@ -62,9 +70,9 @@ export function TabelasList() {
 
   return (
     <AppLayout
-      title="Tabelas"
-      description="Home / Configurações / Tabelas"
-      breadcrumbs={[{ label: 'Tabelas' }]}
+      title="Sistema"
+      description="Home / Sistema"
+      breadcrumbs={[{ label: 'Sistema' }]}
     >
       <Tabs
         orientation="vertical"
@@ -96,6 +104,18 @@ export function TabelasList() {
                 <Settings2 data-icon="inline-start" aria-hidden="true" />
                 Acesso aos módulos
               </TabsTrigger>
+              {isAdmin && (
+                <TabsTrigger value="permissoes" className="h-10 flex-none gap-2 px-3">
+                  <ShieldCheck data-icon="inline-start" aria-hidden="true" />
+                  Permissões
+                </TabsTrigger>
+              )}
+              {isAdmin && (
+                <TabsTrigger value="sincronizacao" className="h-10 flex-none gap-2 px-3">
+                  <RefreshCw data-icon="inline-start" aria-hidden="true" />
+                  Sincronizar funcionários
+                </TabsTrigger>
+              )}
             </TabsList>
           </CardContent>
         </Card>
@@ -310,6 +330,16 @@ export function TabelasList() {
           <TabsContent value="modulos" forceMount className="m-0 min-w-0 data-[state=inactive]:hidden">
             <ModulosVisibilidadeAdmin papeis={papeisState.papeis} setores={setoresState.setores} />
           </TabsContent>
+          {isAdmin && (
+            <TabsContent value="permissoes" forceMount className="m-0 min-w-0 data-[state=inactive]:hidden">
+              <PermissoesEdicaoUsuarioAdmin papeis={papeisState.papeis} />
+            </TabsContent>
+          )}
+          {isAdmin && (
+            <TabsContent value="sincronizacao" forceMount className="m-0 min-w-0 data-[state=inactive]:hidden">
+              <SincronizacaoFuncionarios />
+            </TabsContent>
+          )}
         </div>
       </Tabs>
     </AppLayout>

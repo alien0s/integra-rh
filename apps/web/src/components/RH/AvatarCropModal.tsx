@@ -67,8 +67,17 @@ export function AvatarCropModal({
           </DialogDescription>
         </DialogHeader>
 
-        {/* Área do cropper — precisa de container posicionado com altura fixa */}
-        <div className="relative h-72 w-full overflow-hidden rounded-lg bg-muted">
+        {/*
+          Área do cropper — precisa ser QUADRADA (não só ter altura fixa):
+          como o recorte (aspect=1) é sempre quadrado, um container mais
+          largo que alto sobra espaço nas laterais onde a imagem continua
+          visível (preenchendo o container todo) mas fora do quadrado de
+          recorte — dá a impressão de que ainda falta "encaixar" aquele
+          pedaço, quando na verdade ele nunca entraria no recorte mesmo
+          arrastando mais. Com o container do tamanho exato do recorte, toda
+          a imagem visível é alcançável.
+        */}
+        <div className="relative mx-auto h-72 w-72 overflow-hidden rounded-lg bg-muted">
           {imageSrc ? (
             <Cropper
               image={imageSrc}

@@ -1,4 +1,4 @@
-export { feriasService } from './feriasService'
+export { feriasService, peekGeral, peekMinhas, peekResumo, peekSolicitacoes } from './feriasService'
 export type {
   AtualizarExcecaoFeriasInput,
   CriarSolicitacaoInput,

@@ -62,6 +62,7 @@ import {
 import { emitirParaPapeis, emitirParaUsuario } from "../lib/notificacoes.js";
 import { deleteObject, getObjectStream, uploadObject } from "../lib/storage.js";
 import { buscarUsuariosPorNomeAproximado, type CandidatoUsuario } from "../lib/usuarios.js";
+import { pertenceAoSetorRh } from "../lib/usuarioSetores.js";
 import { exigirAcessoBeta } from "../plugins/auth.js";
 import type { ApiListResponse, ApiResponse } from "../types/api.js";
 
@@ -97,6 +98,11 @@ interface ResultadoLeituraDiploma {
  * (Coord. Departamento Pessoal) — códigos conforme `roles.codigo`. Mesmo
  * conjunto de papéis usado em férias (PAPEIS_DP_RH, ver
  * apps/web/src/features/ferias/components/FeriasOverview.tsx).
+ *
+ * Além desses papéis, `ehRh()` também libera quem PERTENCE ao setor de RH
+ * (`pertenceAoSetorRh`, lib/usuarioSetores.ts) mesmo sem ter um desses
+ * papéis — padrão: quem é do setor de RH precisa ver/mexer em tudo igual
+ * quem tem o papel.
  */
 const PAPEIS_RH = new Set(["ADMIN", "RH", "DP", "COORDENADOR DP"]);
 
@@ -121,8 +127,9 @@ const TIPO_CURSO_LABEL: Record<CursoQualificacaoInput["tipo"], string> = {
   WORKSHOP: "um workshop",
 };
 
-function ehRh(papelCodigo: string | undefined): boolean {
-  return Boolean(papelCodigo && PAPEIS_RH.has(papelCodigo));
+async function ehRh(papelCodigo: string | undefined, userId: string): Promise<boolean> {
+  if (papelCodigo && PAPEIS_RH.has(papelCodigo)) return true;
+  return pertenceAoSetorRh(userId);
 }
 
 /**
@@ -213,7 +220,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver a Visão geral." });
       }
       return { data: await getQualificacoesResumo() };
@@ -230,7 +237,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver a Visão geral." });
       }
       const funcionarios = await listFuncionariosComQualificacoes();
@@ -258,7 +265,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver a fila de moderação." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -294,8 +301,12 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
             },
             curso: { type: "string", minLength: 1 },
             instituicao: { type: "string", minLength: 1 },
-            anoInicio: { type: "number" },
-            anoFim: { type: ["number", "null"] },
+            // Mesma faixa do CHECK qualificacoes_academicas_ano_inicio_valido
+            // (db/migrations/013_qualificacoes.sql) — sem isso, um valor fora
+            // da faixa (ex.: relógio do navegador errado alimentando o select
+            // de anos) só era barrado pelo Postgres, como um 500 cru.
+            anoInicio: { type: "number", minimum: 1950, maximum: 2100 },
+            anoFim: { type: ["number", "null"], minimum: 1950, maximum: 2100 },
             situacao: { type: "string", enum: ["EM_ANDAMENTO", "CONCLUIDO", "TRANCADO"] },
             anexoUrl: { type: ["string", "null"] },
           },
@@ -347,8 +358,9 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
             },
             curso: { type: "string", minLength: 1 },
             instituicao: { type: "string", minLength: 1 },
-            anoInicio: { type: "number" },
-            anoFim: { type: ["number", "null"] },
+            // Ver mesmo comentário no POST /qualificacoes/formacoes acima.
+            anoInicio: { type: "number", minimum: 1950, maximum: 2100 },
+            anoFim: { type: ["number", "null"], minimum: 1950, maximum: 2100 },
             situacao: { type: "string", enum: ["EM_ANDAMENTO", "CONCLUIDO", "TRANCADO"] },
           },
           additionalProperties: false,
@@ -361,7 +373,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
           request.params.id,
           request.user.id,
           { ...request.body, anoFim: request.body.anoFim ?? null },
-          ehRh(request.user.papelCodigo),
+          await ehRh(request.user.papelCodigo, request.user.id),
         );
         if (!atualizada) {
           return reply.code(404).send({ message: "Formação não encontrada." });
@@ -397,7 +409,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Detalhe de uma formação acadêmica (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver este registro." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -421,7 +433,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         const excluida = await excluirFormacao(
           request.params.id,
           request.user.id,
-          ehRh(request.user.papelCodigo),
+          await ehRh(request.user.papelCodigo, request.user.id),
         );
         if (!excluida) {
           return reply.code(404).send({ message: "Formação não encontrada." });
@@ -441,7 +453,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Aprova uma formação acadêmica (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para aprovar." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -482,7 +494,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para recusar." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -522,7 +534,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         if (!registro) {
           return reply.code(404).send({ message: "Formação não encontrada." });
         }
-        const podeQualquer = ehRh(request.user.papelCodigo);
+        const podeQualquer = await ehRh(request.user.papelCodigo, request.user.id);
         if (registro.userId !== request.user.id && !podeQualquer) {
           return reply.code(403).send({ message: "Sem permissão para anexar a este registro." });
         }
@@ -562,7 +574,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         if (!registro) {
           return reply.code(404).send({ message: "Formação não encontrada." });
         }
-        const podeQualquer = ehRh(request.user.papelCodigo);
+        const podeQualquer = await ehRh(request.user.papelCodigo, request.user.id);
         if (registro.userId !== request.user.id && !podeQualquer) {
           return reply.code(403).send({ message: "Sem permissão para remover este anexo." });
         }
@@ -598,7 +610,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         // Só o dono, RH/DP/Admin, ou — já aprovado — qualquer colaborador autenticado.
         const podeVer =
           registro.userId === request.user.id ||
-          ehRh(request.user.papelCodigo) ||
+          await ehRh(request.user.papelCodigo, request.user.id) ||
           registro.status === "APROVADO";
         if (!podeVer) {
           return reply.code(403).send({ message: "Sem permissão para ver este anexo." });
@@ -679,7 +691,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Detalhe de um curso/workshop/certificação (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver este registro." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -703,7 +715,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         const excluido = await excluirCurso(
           request.params.id,
           request.user.id,
-          ehRh(request.user.papelCodigo),
+          await ehRh(request.user.papelCodigo, request.user.id),
         );
         if (!excluido) {
           return reply.code(404).send({ message: "Registro não encontrado." });
@@ -723,7 +735,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Aprova um curso/workshop/certificação (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para aprovar." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -764,7 +776,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para recusar." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -804,7 +816,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         if (!registro) {
           return reply.code(404).send({ message: "Registro não encontrado." });
         }
-        const podeQualquer = ehRh(request.user.papelCodigo);
+        const podeQualquer = await ehRh(request.user.papelCodigo, request.user.id);
         if (registro.userId !== request.user.id && !podeQualquer) {
           return reply.code(403).send({ message: "Sem permissão para anexar a este registro." });
         }
@@ -847,7 +859,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         if (!registro) {
           return reply.code(404).send({ message: "Registro não encontrado." });
         }
-        const podeQualquer = ehRh(request.user.papelCodigo);
+        const podeQualquer = await ehRh(request.user.papelCodigo, request.user.id);
         if (registro.userId !== request.user.id && !podeQualquer) {
           return reply.code(403).send({ message: "Sem permissão para remover este anexo." });
         }
@@ -882,7 +894,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         }
         const podeVer =
           registro.userId === request.user.id ||
-          ehRh(request.user.papelCodigo) ||
+          await ehRh(request.user.papelCodigo, request.user.id) ||
           registro.status === "APROVADO";
         if (!podeVer) {
           return reply.code(403).send({ message: "Sem permissão para ver este anexo." });
@@ -957,7 +969,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Detalhe de um idioma (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para ver este registro." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -981,7 +993,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
         const excluido = await excluirIdioma(
           request.params.id,
           request.user.id,
-          ehRh(request.user.papelCodigo),
+          await ehRh(request.user.papelCodigo, request.user.id),
         );
         if (!excluido) {
           return reply.code(404).send({ message: "Idioma não encontrado." });
@@ -1001,7 +1013,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       schema: { tags: ["Cursos e Qualificações"], summary: "Aprova um idioma (RH/DP/Admin)" },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para aprovar." });
       }
       return rodaComoUsuario(request.user, async () => {
@@ -1042,7 +1054,7 @@ export async function qualificacoesRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      if (!ehRh(request.user.papelCodigo)) {
+      if (!await ehRh(request.user.papelCodigo, request.user.id)) {
         return reply.code(403).send({ message: "Sem permissão para recusar." });
       }
       return rodaComoUsuario(request.user, async () => {

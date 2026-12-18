@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { presencaCultoService } from '../services/presencaCultoService'
+import { peekMeuRanking, peekMinha, presencaCultoService } from '../services/presencaCultoService'
 import type { MeuRanking, MinhaPresenca, TipoJustificativa } from '../types'
 
 /**
@@ -13,13 +13,27 @@ export function useMinhaPresenca() {
   const [ano, setAno] = useState(agora.getFullYear())
   const [mes, setMes] = useState(agora.getMonth() + 1)
 
-  const [dados, setDados] = useState<MinhaPresenca | null>(null)
-  const [ranking, setRanking] = useState<MeuRanking | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  // Já em cache? Começa com o dado na mão — sem isso, toda entrada na aba
+  // piscava o skeleton à toa mesmo quando a resposta vinha da memória.
+  const dadosEmCache = peekMinha(ano, mes)
+  const rankingEmCache = peekMeuRanking()
+  const emCache = dadosEmCache !== undefined && rankingEmCache !== undefined
+
+  const [dados, setDados] = useState<MinhaPresenca | null>(dadosEmCache ?? null)
+  const [ranking, setRanking] = useState<MeuRanking | null>(rankingEmCache ?? null)
+  const [isLoading, setIsLoading] = useState(!emCache)
   const [error, setError] = useState<string | null>(null)
 
   const carregar = useCallback(async () => {
-    setIsLoading(true)
+    const dCache = peekMinha(ano, mes)
+    const rCache = peekMeuRanking()
+    if (dCache !== undefined && rCache !== undefined) {
+      setDados(dCache)
+      setRanking(rCache)
+      setIsLoading(false)
+    } else {
+      setIsLoading(true)
+    }
     setError(null)
     try {
       const [mensal, meuRanking] = await Promise.all([

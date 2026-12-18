@@ -1,3 +1,5 @@
 export { RegistrosCard } from './RegistrosCard'
 export type { RegistroColumn, RegistroColumnType } from './RegistrosCard'
 export { ModulosVisibilidadeAdmin } from './ModulosVisibilidadeAdmin'
+export { SincronizacaoFuncionarios } from './SincronizacaoFuncionarios'
+export { PermissoesEdicaoUsuarioAdmin } from './PermissoesEdicaoUsuarioAdmin'

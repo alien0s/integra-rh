@@ -9,14 +9,31 @@ export function ehEtapaDecisao(status: string): status is StatusEtapaFerias {
 }
 
 /**
- * ADMIN/dev podem operar a etapa atual; ninguém pode pular uma etapa.
- * PENDENTE (1ª etapa) é multiaprovação: GESTOR/COORDENADOR só decidem se
- * estiverem no conjunto de responsáveis da solicitação (`ehResponsavelPrimeiraEtapa`,
- * calculado por `responsaveisPrimeiraEtapaSql`) — não é mais "um papel só".
- * As demais etapas (RH/Assistente) têm o papel decisor resolvido por grupo
- * de entidade (ver `papelEtapaAtual` em SELECT_SOLICITACAO, lib/ferias.ts —
- * configurável pelo ADMIN na tela "Fluxo de aprovação", tabela
- * fluxo_papel_por_etapa) — por isso é um parâmetro, não um mapa fixo aqui.
+ * Papéis que decidem QUALQUER etapa da solicitação, EXCETO a do RH
+ * (`APROVADO_GESTOR`) — mesmo sem ser responsável/papel-da-etapa-atual
+ * daquele pedido específico. Hoje hardcoded aqui (pedido explícito: "deixa
+ * no const" até existir tela pra configurar isso); o Tesoureiro Assistente
+ * entrou porque ele também pode ter setor vinculado (gestor/coordenador de
+ * alguém) — sem este bypass, só via a 1ª etapa (PENDENTE) quando o pedido já
+ * tivesse percorrido todo o fluxo normal até chegar nele na 3ª etapa, em vez
+ * de poder agir desde já, igual um ADMIN agiria. A etapa do RH fica de FORA
+ * de propósito: se ele aprovar a 1ª etapa, o pedido ainda precisa passar
+ * pelo RH de verdade depois — não pula essa etapa.
+ */
+export const PAPEIS_APROVAM_QUALQUER_ETAPA = new Set(['ASSISTENTE']);
+
+/**
+ * ADMIN/dev podem operar a etapa atual direto; quem está em
+ * PAPEIS_APROVAM_QUALQUER_ETAPA também, EXCETO na etapa do RH
+ * (`APROVADO_GESTOR` — ver o comentário da constante); ninguém mais pula
+ * etapa. PENDENTE (1ª etapa) é multiaprovação: GESTOR/COORDENADOR só
+ * decidem se estiverem no conjunto de responsáveis da solicitação
+ * (`ehResponsavelPrimeiraEtapa`, calculado por `responsaveisPrimeiraEtapaSql`)
+ * — não é mais "um papel só". As demais etapas (RH/Assistente) têm o papel
+ * decisor resolvido por grupo de entidade (ver `papelEtapaAtual` em
+ * SELECT_SOLICITACAO, lib/ferias.ts — configurável pelo ADMIN na tela
+ * "Fluxo de aprovação", tabela fluxo_papel_por_etapa) — por isso é um
+ * parâmetro, não um mapa fixo aqui.
  */
 export function podeDecidirEtapa(
   papel: string | undefined,
@@ -25,6 +42,9 @@ export function podeDecidirEtapa(
   papelEtapaAtual: string | null,
 ): boolean {
   if (papel === undefined || papel === 'ADMIN') return true;
+  if (papel !== undefined && PAPEIS_APROVAM_QUALQUER_ETAPA.has(papel) && status !== 'APROVADO_GESTOR') {
+    return true;
+  }
   if (status === 'PENDENTE') {
     return (papel === 'GESTOR' || papel === 'COORDENADOR') && ehResponsavelPrimeiraEtapa;
   }

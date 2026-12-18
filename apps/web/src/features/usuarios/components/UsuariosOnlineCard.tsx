@@ -28,11 +28,14 @@ export function UsuariosOnlineCard() {
   const total = online.length
   const visiveis = online.slice(0, MAX_AVATARES)
   const restantes = total - visiveis.length
+  // Resumido pra caber numa linha só: só o mais recente, com "+N" pros demais
+  // (em vez da lista inteira, que empurrava o card pra 2 linhas).
+  const [maisRecente, ...outrosOnline] = ultimosOnline
 
   return (
-    <Card className="shadow-none">
-      <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-sm">
-        <div className="flex items-center gap-2">
+    <Card className="border-0 bg-transparent shadow-none">
+      <CardContent className="flex min-h-9 flex-nowrap items-center gap-3 overflow-hidden py-1 pl-1.5 pr-0 text-sm">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="relative flex h-2.5 w-2.5 shrink-0">
             {total > 0 && (
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -94,26 +97,23 @@ export function UsuariosOnlineCard() {
           )}
         </div>
 
-        <span className="text-muted-foreground/40">•</span>
+        {maisRecente && (
+          <>
+            <span className="shrink-0 text-muted-foreground/40">•</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              Último online: {maisRecente.nome} (
+              {formatDistanceToNowStrict(new Date(maisRecente.ultimoAcesso), {
+                addSuffix: true,
+                locale: ptBR,
+              })}
+              ){outrosOnline.length > 0 ? ` +${outrosOnline.length}` : ''}
+            </span>
+          </>
+        )}
 
-        <span className="text-muted-foreground">
-          Últimos online:{' '}
-          {ultimosOnline.length > 0
-            ? ultimosOnline
-                .map(
-                  (usuario) =>
-                    `${usuario.nome} (${formatDistanceToNowStrict(new Date(usuario.ultimoAcesso), {
-                      addSuffix: true,
-                      locale: ptBR,
-                    })})`,
-                )
-                .join(', ')
-            : '—'}
-        </span>
+        <span className="shrink-0 text-muted-foreground/40">•</span>
 
-        <span className="text-muted-foreground/40">•</span>
-
-        <span className="text-muted-foreground">{entraramHoje} entraram hoje</span>
+        <span className="shrink-0 text-muted-foreground">{entraramHoje} entraram hoje</span>
       </CardContent>
     </Card>
   )

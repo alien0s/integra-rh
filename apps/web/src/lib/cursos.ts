@@ -39,7 +39,7 @@ export const CURSOS_STYLES: Record<string, CursoStyleConfig> = {
  * ao limite do multipart no backend (apps/api/src/app.ts, `limits.fileSize`),
  * que é quem de fato recusa o arquivo; aqui é só pra avisar antes de enviar.
  */
-export const TAMANHO_MAXIMO_ANEXO_MB = 5
+export const TAMANHO_MAXIMO_ANEXO_MB = 10
 export const TAMANHO_MAXIMO_ANEXO_BYTES = TAMANHO_MAXIMO_ANEXO_MB * 1024 * 1024
 
 /** Rótulo por extenso de cada nível de formação (usado como prefixo do curso). */

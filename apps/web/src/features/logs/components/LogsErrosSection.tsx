@@ -168,6 +168,11 @@ const FONTES_CONHECIDAS: { titulo: string; descricao: string }[] = [
     descricao:
       'Ex.: coluna/tipo inválido, violação de constraint que a rota não esperava e não trata com uma mensagem própria.',
   },
+  {
+    titulo: 'Login que falhou (LDAP, local ou Microsoft SSO)',
+    descricao:
+      'Credenciais inválidas, LDAP indisponível, conta não encontrada no AD, falha no SSO Microsoft e falha ao sincronizar dados do legado durante o login — tudo logado com o e-mail tentado (ainda não existe usuário autenticado nesse ponto). Caso real: um usuário conseguia entrar em produção mas não em desenvolvimento, e não havia nada aqui pra investigar (login falho sempre respondia 401/503 direto, sem lançar erro — nunca chegava no handler global).',
+  },
 ]
 
 /**
@@ -284,7 +289,7 @@ export function LogsErrosSection() {
                         {log.mensagem}
                       </TableCell>
                       <TableCell className="whitespace-nowrap py-2 pr-4 text-sm text-muted-foreground lg:max-w-[140px] lg:truncate">
-                        {log.usuarioNome ?? '—'}
+                        {log.usuarioNome ?? log.usuarioEmail ?? '—'}
                       </TableCell>
                     </TableRow>
                   ))}

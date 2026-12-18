@@ -3,6 +3,7 @@
 // Regras de negócio ficam em presencaCulto.regras.ts.
 
 import { getDatabase } from './database.js'
+import { pertenceAoSetorRh } from './usuarioSetores.js'
 import { STATUS_PRESENCA, PAPEL } from '../types/presencaCulto.js'
 import type { PresencaCulto, AcaoHistorico, ItemRanking } from '../types/presencaCulto.js'
 import {
@@ -32,6 +33,23 @@ function fotoDe(sql: any, alias: string) {
 
 function apenasAtivos(sql: any, alias: string) {
   return COL_USUARIO.ativo ? sql`AND ${sql(`${alias}.${COL_USUARIO.ativo}`)} = true` : sql``
+}
+
+/**
+ * Setor principal da pessoa, lido de user_setor (users.setor_id deixou de ser
+ * usado). Sem nenhum vínculo marcado como principal, vale o mais antigo — a
+ * mesma regra que usuarioSetores.ts aplica quando o principal é removido.
+ * Uso: `${joinSetorPrincipal(sql, 'u', 'sp')}` e depois `sp.setor_id`.
+ */
+function joinSetorPrincipal(sql: any, userAlias: string, alias: string) {
+  return sql`
+    LEFT JOIN LATERAL (
+      SELECT us.setor_id
+        FROM user_setor us
+       WHERE us.user_id = ${sql(`${userAlias}.id`)}
+       ORDER BY us.principal DESC, us.created_at
+       LIMIT 1
+    ) ${sql(alias)} ON TRUE`
 }
 
 // Dentro do rodaComoUsuario o getDatabase() já é uma transação (sem .begin);
@@ -77,8 +95,11 @@ async function carregarAprovadoresGlobais(sql: any) {
         (SELECT u.id
            FROM users u
            JOIN roles r ON r.id = u.role_id
-           JOIN setor s ON s.id = u.setor_id AND s.gestor_id = u.id
           WHERE r.codigo = ${PAPEL.RH} ${apenasAtivos(sql, 'u')}
+            AND EXISTS (SELECT 1
+                          FROM user_setor us
+                          JOIN setor s ON s.id = us.setor_id AND s.gestor_id = u.id
+                         WHERE us.user_id = u.id)
           LIMIT 1)
       ) AS gerente_rh_id,
       COALESCE(
@@ -103,7 +124,7 @@ async function consultarUsuarios(sql: any, userId?: string) {
            ${nomeDe(sql, 'u')} AS nome,
            u.email,
            ${fotoDe(sql, 'u')} AS foto_url,
-           u.setor_id,
+           sp.setor_id AS setor_id,
            s.nome AS setor_nome,
            r.codigo AS papel,
            s.gestor_id,
@@ -114,8 +135,9 @@ async function consultarUsuarios(sql: any, userId?: string) {
            ea.assistente_id
       FROM users u
       LEFT JOIN roles r ON r.id = u.role_id
-      LEFT JOIN setor s ON s.id = u.setor_id -- setor_id = setor principal (sincronizado com user_setor)
-      LEFT JOIN presenca_culto_setor_superior ss ON ss.setor_id = u.setor_id
+      ${joinSetorPrincipal(sql, 'u', 'sp')}
+      LEFT JOIN setor s ON s.id = sp.setor_id
+      LEFT JOIN presenca_culto_setor_superior ss ON ss.setor_id = sp.setor_id
       LEFT JOIN entities e ON e.id = u.entity_id
       LEFT JOIN presenca_culto_entidade_assistente ea ON ea.entity_id = u.entity_id
      WHERE TRUE
@@ -161,14 +183,18 @@ export async function listarEquipeDoLider(liderId: string) {
 
 /**
  * O que o usuário pode fazer no módulo, além do básico:
- *   gestao      → ADMIN, o aprovador final e a chefia (gestor/coordenador) do
- *                 setor de RH configurado. Hoje: Norma, Thamires e os admins.
+ *   gestao      → ADMIN, quem PERTENCE ao setor de RH (padrão único — ver
+ *                 pertenceAoSetorRh, lib/usuarioSetores.ts: quem é do setor
+ *                 de RH precisa ver/mexer em tudo, mesmo sem ser o
+ *                 aprovador final configurado), o aprovador final e a
+ *                 chefia (gestor/coordenador) do setor de RH configurado.
  *   visao_geral → quem tem gestão, mais o Tesoureiro CONFIGURADO no módulo.
  *                 Não é pelo papel: há Tesoureiros de outros níveis (ex.: o da
  *                 União) que não devem ver as justificativas da ACeAm.
  */
 export async function permissoesPresenca(userId: string, papel?: string | null) {
   if (papel === PAPEL.ADMIN) return { gestao: true, visao_geral: true }
+  if (await pertenceAoSetorRh(userId)) return { gestao: true, visao_geral: true }
   const g = await carregarAprovadoresGlobais(getDatabase())
   const gestao = [g.gerente_rh_id, g.rh_gestor_id, g.rh_coordenador_id].includes(userId)
   const visao_geral = gestao || g.tesoureiro_id === userId
@@ -258,7 +284,8 @@ export async function listarRegistrosPorData(data: string) {
            s.nome AS setor_nome
       FROM presenca_culto p
       LEFT JOIN users u ON u.id = p.user_id
-      LEFT JOIN setor s ON s.id = u.setor_id
+      ${joinSetorPrincipal(sql, 'u', 'sp')}
+      LEFT JOIN setor s ON s.id = sp.setor_id
      WHERE p.data = ${data}
      ORDER BY COALESCE(${nomeDe(sql, 'u')}, p.nome)
   `
@@ -425,7 +452,8 @@ function consultarJustificativas(sql: any, filtro: any) {
            ${nomeDe(sql, 'ju')} AS justificado_por_nome
       FROM presenca_culto p
       LEFT JOIN users pu ON pu.id = p.user_id
-      LEFT JOIN setor s  ON s.id  = pu.setor_id
+      ${joinSetorPrincipal(sql, 'pu', 'sp')}
+      LEFT JOIN setor s  ON s.id  = sp.setor_id
       LEFT JOIN users lu ON lu.id = p.lider_id
       LEFT JOIN users fu ON fu.id = p.final_aprovador_id
       LEFT JOIN users ju ON ju.id = p.justificado_por

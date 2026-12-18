@@ -12,8 +12,10 @@ import { tabelasService } from '@/features/tabelas/services'
  * a cpf/telefone) e a API bloquearia essa lista pra esse papel mesmo.
  */
 export function useEntidades(enabled = true) {
-  const [entidades, setEntidades] = useState<Entidade[]>([])
-  const [isLoading, setIsLoading] = useState(enabled)
+  // Já em cache (ver cache-leitura.ts)? Abre com a lista na mão e atualiza por trás.
+  const emCache = tabelasService.getEntidadesEmCache()
+  const [entidades, setEntidades] = useState<Entidade[]>(emCache ?? [])
+  const [isLoading, setIsLoading] = useState(enabled && !emCache)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -25,7 +27,7 @@ export function useEntidades(enabled = true) {
     let ativo = true
 
     async function carregar() {
-      setIsLoading(true)
+      setIsLoading(!tabelasService.getEntidadesEmCache())
       setError(null)
       try {
         const data = await tabelasService.getEntidades()

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { BlocosSkeleton } from '@/components/lista-skeleton'
-import { AlertCircle, ArrowRight, Check, Info, Pencil, X } from 'lucide-react'
+import { AlertCircle, ArrowRight, Check, Info, Pencil, Trash2, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -20,13 +20,15 @@ import { useFluxoFeriasConfig } from '../hooks'
 import type { EtapaDecisorUnico, EtapaFluxo } from '../types'
 
 /**
- * As duas etapas de decisor único, configuráveis por grupo de entidade (RH e
- * Tesoureiro Assistente) — `padrao` é o papel usado quando não há exceção
- * cadastrada pra esse grupo (ver SELECT_SOLICITACAO em lib/ferias.ts).
+ * Etapa de decisor único configurável por grupo de entidade — só a de RH.
+ * A de Tesoureiro Assistente (APROVADO_RH) saiu daqui: esse papel aprova
+ * QUALQUER etapa, de qualquer solicitação, independente de configuração
+ * (PAPEIS_APROVAM_QUALQUER_ETAPA, lib/feriasFluxo.ts — hoje hardcoded nesse
+ * const, ver o aviso abaixo do fluxo). `padrao` é o papel usado quando não
+ * há exceção cadastrada pra esse grupo (ver SELECT_SOLICITACAO em lib/ferias.ts).
  */
 const ETAPAS_DECISOR_UNICO: { codigo: EtapaDecisorUnico; titulo: string; padrao: string }[] = [
   { codigo: 'APROVADO_GESTOR', titulo: 'Aprovação RH', padrao: 'Recursos Humanos' },
-  { codigo: 'APROVADO_RH', titulo: 'Tesoureiro Assistente', padrao: 'Tesoureiro Assistente' },
 ]
 
 /** Os dois únicos papéis vinculados à liderança de um setor — a 1ª etapa só aceita esses. */
@@ -178,18 +180,30 @@ export function FluxoAprovacaoAdmin() {
             </div>
             <h4 className="min-w-0 flex-1 truncate text-sm font-semibold">Aprovação gestor</h4>
             {etapaEditando === 'PENDENTE' ? (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 shrink-0 text-muted-foreground"
-                title="Fechar edição"
-                onClick={() => {
-                  setEtapaEditando(null)
-                  setErroSalvar(null)
-                }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </Button>
+              <div className="flex items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 shrink-0 text-destructive hover:text-destructive disabled:text-muted-foreground disabled:opacity-40"
+                  title="Excluir exceção — volta a exigir Gerente e Coordenador"
+                  disabled={!temOverrideEtapa1 || salvando !== null}
+                  onClick={() => handleUsarPadrao('PENDENTE')}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6 shrink-0 text-muted-foreground"
+                  title="Fechar edição"
+                  onClick={() => {
+                    setEtapaEditando(null)
+                    setErroSalvar(null)
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             ) : (
               <Button
                 variant="ghost"
@@ -230,17 +244,6 @@ export function FluxoAprovacaoAdmin() {
                     </label>
                   )
                 })}
-                {temOverrideEtapa1 && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="w-fit text-muted-foreground"
-                    disabled={salvando !== null}
-                    onClick={() => handleUsarPadrao('PENDENTE')}
-                  >
-                    Usar padrão (Gerente + Coordenador)
-                  </Button>
-                )}
                 {erroSalvar && (
                   <p className="flex items-center gap-1 text-[11px] text-destructive">
                     <AlertCircle className="h-3 w-3 shrink-0" />
@@ -273,6 +276,16 @@ export function FluxoAprovacaoAdmin() {
                   <h4 className="min-w-0 flex-1 truncate text-sm font-semibold">{etapa.titulo}</h4>
                   {editando ? (
                     <div className="flex items-center gap-0.5">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 shrink-0 text-destructive hover:text-destructive disabled:text-muted-foreground disabled:opacity-40"
+                        title={`Excluir exceção — volta a usar o padrão (${etapa.padrao})`}
+                        disabled={!override || salvando === etapa.codigo}
+                        onClick={() => handleUsarPadrao(etapa.codigo)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                       <Button
                         variant="ghost"
                         size="icon"
@@ -330,17 +343,6 @@ export function FluxoAprovacaoAdmin() {
                           ))}
                         </SelectContent>
                       </Select>
-                      {override && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="w-fit text-muted-foreground"
-                          disabled={salvando !== null}
-                          onClick={() => handleUsarPadrao(etapa.codigo)}
-                        >
-                          Usar padrão ({etapa.padrao})
-                        </Button>
-                      )}
                       {erroSalvar && (
                         <p className="flex items-center gap-1 text-[11px] text-destructive">
                           <AlertCircle className="h-3 w-3 shrink-0" />
@@ -359,6 +361,11 @@ export function FluxoAprovacaoAdmin() {
           )
         })}
       </div>
+
+      <p className="text-[11px] text-muted-foreground">
+        O Tesoureiro Assistente aprova ou recusa qualquer solicitação, em qualquer etapa, mesmo
+        sem ser o papel configurado acima — por isso não aparece como uma etapa configurável aqui.
+      </p>
     </div>
   )
 }

@@ -56,7 +56,14 @@ export function ImprimirMapaFeriasButton() {
           )}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>Imprimir mapa de férias</TooltipContent>
+      {/*
+        O botão fica na ponta direita da barra de ações — o TooltipContent
+        não tem detecção de colisão com a borda da tela (é um componente
+        simples, posicionado por CSS, não Radix): centralizado (padrão
+        side="top") ele estourava a largura da página inteira. "left" abre
+        o balão pra esquerda do botão, dentro da área visível.
+      */}
+      <TooltipContent side="left">Imprimir mapa de férias</TooltipContent>
     </Tooltip>
   )
 }

@@ -1,4 +1,5 @@
 import { getToken } from '@/lib/auth'
+import { cacheDeLeitura, invalidarCache, obterCache } from '@/lib/cache-leitura'
 import type {
   AcaoFinal,
   AcaoLider,
@@ -67,6 +68,36 @@ const enviar = <T>(metodo: string, caminho: string, corpo: unknown, fallback: st
     fallback,
   )
 
+/** Espia (sem buscar) o cache de `minha` — ver cache-leitura.ts. */
+export function peekMinha(ano?: number, mes?: number): MinhaPresenca | undefined {
+  return obterCache(`presenca-culto:minha:${ano ?? ''}:${mes ?? ''}`)
+}
+
+/** Espia (sem buscar) o cache de `meuRanking` — ver cache-leitura.ts. */
+export function peekMeuRanking(): MeuRanking | null | undefined {
+  return obterCache('presenca-culto:meu-ranking')
+}
+
+/** Espia (sem buscar) o cache de `equipe` — ver cache-leitura.ts. */
+export function peekEquipe(ano?: number, mes?: number): MembroEquipe[] | undefined {
+  return obterCache(`presenca-culto:equipe:${ano ?? ''}:${mes ?? ''}`)
+}
+
+/** Espia (sem buscar) o cache de `calendario` — ver cache-leitura.ts. */
+export function peekCalendario(ano?: number, mes?: number): DiaCalendario[] | undefined {
+  return obterCache(`presenca-culto:calendario:${ano ?? ''}:${mes ?? ''}`)
+}
+
+/** Espia (sem buscar) o cache de `minhasAprovacoes` — ver cache-leitura.ts. */
+export function peekMinhasAprovacoes(): MinhasAprovacoes | undefined {
+  return obterCache('presenca-culto:minhas-aprovacoes')
+}
+
+/** Espia (sem buscar) o cache de `aprovacoes` — ver cache-leitura.ts. */
+export function peekAprovacoes(ano?: number, mes?: number, etapa?: Etapa): Justificativa[] | undefined {
+  return obterCache(`presenca-culto:aprovacoes:${ano ?? ''}:${mes ?? ''}:${etapa ?? ''}`)
+}
+
 const excluir = <T>(caminho: string, fallback: string) =>
   requisitar<T>(caminho, { method: 'DELETE', headers: authHeaders() }, fallback)
 
@@ -120,14 +151,18 @@ export const presencaCultoService = {
 
   /** Registros, resumo e dias de culto do mês (tela Minha Presença). */
   minha(ano?: number, mes?: number): Promise<MinhaPresenca> {
-    return get(`/minha${qsMes(ano, mes)}`, 'Falha ao buscar sua presença')
+    return cacheDeLeitura(`presenca-culto:minha:${ano ?? ''}:${mes ?? ''}`, () =>
+      get(`/minha${qsMes(ano, mes)}`, 'Falha ao buscar sua presença'),
+    )
   },
 
   /** Minha posição no período vigente (null se não houver período). */
   async meuRanking(): Promise<MeuRanking | null> {
-    const dados = await get<MeuRanking | null>('/minha/ranking', 'Falha ao buscar seu ranking')
-    if (!dados?.meu) return dados
-    return { ...dados, meu: comFoto(dados.meu) }
+    return cacheDeLeitura('presenca-culto:meu-ranking', async () => {
+      const dados = await get<MeuRanking | null>('/minha/ranking', 'Falha ao buscar seu ranking')
+      if (!dados?.meu) return dados
+      return { ...dados, meu: comFoto(dados.meu) }
+    })
   },
 
   /** Detalhe de um registro com o histórico. */
@@ -156,15 +191,24 @@ export const presencaCultoService = {
   },
 
   /** 2º passo: justifica a própria falta. */
-  justificar(registroId: string, input: JustificarInput): Promise<RegistroPresenca> {
-    return enviar('POST', `/registros/${registroId}/justificar`, input, 'Falha ao justificar a falta')
+  async justificar(registroId: string, input: JustificarInput): Promise<RegistroPresenca> {
+    const resultado = await enviar<RegistroPresenca>(
+      'POST',
+      `/registros/${registroId}/justificar`,
+      input,
+      'Falha ao justificar a falta',
+    )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
   /* ── Líder ───────────────────────────────────────────────────────────── */
 
   async equipe(ano?: number, mes?: number): Promise<MembroEquipe[]> {
-    const lista = await get<MembroEquipe[]>(`/equipe${qsMes(ano, mes)}`, 'Falha ao buscar sua equipe')
-    return lista.map(comFoto)
+    return cacheDeLeitura(`presenca-culto:equipe:${ano ?? ''}:${mes ?? ''}`, async () => {
+      const lista = await get<MembroEquipe[]>(`/equipe${qsMes(ano, mes)}`, 'Falha ao buscar sua equipe')
+      return lista.map(comFoto)
+    })
   },
 
   async membroEquipe(userId: string, ano?: number, mes?: number): Promise<DetalheMembro> {
@@ -176,56 +220,90 @@ export const presencaCultoService = {
   },
 
   /** Líder justifica uma ou mais faltas pela equipe (tudo ou nada). */
-  justificarEquipe(input: JustificarEquipeInput): Promise<RegistroPresenca[]> {
-    return enviar('POST', '/equipe/justificar', input, 'Falha ao justificar as faltas')
+  async justificarEquipe(input: JustificarEquipeInput): Promise<RegistroPresenca[]> {
+    const resultado = await enviar<RegistroPresenca[]>(
+      'POST',
+      '/equipe/justificar',
+      input,
+      'Falha ao justificar as faltas',
+    )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
   /* ── Aprovações ──────────────────────────────────────────────────────── */
 
   async minhasAprovacoes(): Promise<MinhasAprovacoes> {
-    const dados = await get<MinhasAprovacoes>('/aprovacoes/minhas', 'Falha ao buscar suas aprovações')
-    return { lider: dados.lider.map(comFotoUsuario), final: dados.final.map(comFotoUsuario) }
+    return cacheDeLeitura('presenca-culto:minhas-aprovacoes', async () => {
+      const dados = await get<MinhasAprovacoes>('/aprovacoes/minhas', 'Falha ao buscar suas aprovações')
+      return { lider: dados.lider.map(comFotoUsuario), final: dados.final.map(comFotoUsuario) }
+    })
   },
 
   /** Visão geral do mês (RH/Admin/Tesoureiro). */
   async aprovacoes(ano?: number, mes?: number, etapa?: Etapa): Promise<Justificativa[]> {
-    const params = new URLSearchParams(qsMes(ano, mes).slice(1))
-    if (etapa) params.set('etapa', etapa)
-    const s = params.toString()
-    const lista = await get<Justificativa[]>(
-      `/aprovacoes${s ? `?${s}` : ''}`,
-      'Falha ao buscar as justificativas',
-    )
-    return lista.map(comFotoUsuario)
+    return cacheDeLeitura(`presenca-culto:aprovacoes:${ano ?? ''}:${mes ?? ''}:${etapa ?? ''}`, async () => {
+      const params = new URLSearchParams(qsMes(ano, mes).slice(1))
+      if (etapa) params.set('etapa', etapa)
+      const s = params.toString()
+      const lista = await get<Justificativa[]>(
+        `/aprovacoes${s ? `?${s}` : ''}`,
+        'Falha ao buscar as justificativas',
+      )
+      return lista.map(comFotoUsuario)
+    })
   },
 
-  decisaoLider(registroId: string, acao: AcaoLider, comentario?: string): Promise<RegistroPresenca> {
-    return enviar(
+  async decisaoLider(
+    registroId: string,
+    acao: AcaoLider,
+    comentario?: string,
+  ): Promise<RegistroPresenca> {
+    const resultado = await enviar<RegistroPresenca>(
       'POST',
       `/registros/${registroId}/decisao-lider`,
       { acao, ...(comentario ? { comentario } : {}) },
       'Falha ao registrar a decisão',
     )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
-  decisaoFinal(registroId: string, acao: AcaoFinal, comentario?: string): Promise<RegistroPresenca> {
-    return enviar(
+  async decisaoFinal(
+    registroId: string,
+    acao: AcaoFinal,
+    comentario?: string,
+  ): Promise<RegistroPresenca> {
+    const resultado = await enviar<RegistroPresenca>(
       'POST',
       `/registros/${registroId}/decisao-final`,
       { acao, ...(comentario ? { comentario } : {}) },
       'Falha ao registrar a decisão',
     )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
   /* ── Calendário ──────────────────────────────────────────────────────── */
 
   calendario(ano?: number, mes?: number): Promise<DiaCalendario[]> {
-    return get(`/calendario${qsMes(ano, mes)}`, 'Falha ao buscar o calendário')
+    return cacheDeLeitura(
+      `presenca-culto:calendario:${ano ?? ''}:${mes ?? ''}`,
+      () => get(`/calendario${qsMes(ano, mes)}`, 'Falha ao buscar o calendário'),
+      60_000,
+    )
   },
 
   /** Substitui os dias de culto do mês. Devolve as datas salvas. */
-  salvarCalendario(ano: number, mes: number, datas: string[]): Promise<string[]> {
-    return enviar('PUT', '/calendario', { ano, mes, datas }, 'Falha ao salvar o calendário')
+  async salvarCalendario(ano: number, mes: number, datas: string[]): Promise<string[]> {
+    const resultado = await enviar<string[]>(
+      'PUT',
+      '/calendario',
+      { ano, mes, datas },
+      'Falha ao salvar o calendário',
+    )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
   /* ── Gestão do RH ────────────────────────────────────────────────────── */
@@ -238,8 +316,15 @@ export const presencaCultoService = {
     return lista.map(comFotoUsuario)
   },
 
-  ajustar(registroId: string, input: AjusteManualInput): Promise<RegistroPresenca> {
-    return enviar('PATCH', `/registros/${registroId}/ajuste`, input, 'Falha ao ajustar o registro')
+  async ajustar(registroId: string, input: AjusteManualInput): Promise<RegistroPresenca> {
+    const resultado = await enviar<RegistroPresenca>(
+      'PATCH',
+      `/registros/${registroId}/ajuste`,
+      input,
+      'Falha ao ajustar o registro',
+    )
+    invalidarCache('presenca-culto:')
+    return resultado
   },
 
   semUsuario(ano?: number, mes?: number): Promise<RegistroPresenca[]> {

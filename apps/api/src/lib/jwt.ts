@@ -114,6 +114,7 @@ export function verifyAuthToken(token: string): AuthUser {
     papelCodigo: payload.papelCodigo,
     personificadoPor: payload.personificadoPor,
     modulosRestritos: payload.modulosRestritos,
-    modulosBetaLiberados: payload.modulosBetaLiberados
+    modulosBetaLiberados: payload.modulosBetaLiberados,
+    camposEditaveisUsuario: payload.camposEditaveisUsuario
   };
 }

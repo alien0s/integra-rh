@@ -34,6 +34,12 @@ export interface AuthUser {
    * (papelCodigo undefined) sempre liberados, independente desta lista.
    */
   modulosBetaLiberados?: string[];
+  /**
+   * Campos do cadastro de OUTROS usuários que este papel pode editar
+   * (Sistema → Permissões, ver lib/permissoesEdicaoUsuario.ts) — calculado no
+   * login, só pro front esconder/travar campos; a API sempre relê do banco.
+   */
+  camposEditaveisUsuario?: string[];
 }
 
 /** Papéis com permissão para personificar outro usuário. */

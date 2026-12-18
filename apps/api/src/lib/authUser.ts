@@ -1,14 +1,22 @@
+import { avatarParaToken } from "./avatar.js";
 import {
   listModulosBetaLiberadosPorPapel,
   listModulosRestritosPorPapel,
   listModulosRestritosPorSetores,
 } from "./modulosVisibilidade.js";
+import { camposEditaveisPorPapel } from "./permissoesEdicaoUsuario.js";
 import { UsuarioInativoError, type AppUser, type UsuarioDetalhado } from "./usuarios.js";
 import { listUsuarioSetores } from "./usuarioSetores.js";
 import type { AuthUser } from "../types/auth.js";
 
 /** Setor cuja equipe sempre tem o VR (mesma regra de vr.routes.ts e das policies vr_*_acesso). */
 const SETOR_RH_VR = "Recursos Humanos";
+const PAPEIS_VR_EM_QUALQUER_SETOR = new Set(["TESOUREIRO"]);
+
+/** O VR é sempre visível: setor Recursos Humanos (qualquer papel) ou papel liberado em qualquer setor. */
+function vrSempreVisivel(papelCodigo: string, setor: string | undefined): boolean {
+  return setor === SETOR_RH_VR || PAPEIS_VR_EM_QUALQUER_SETOR.has(papelCodigo);
+}
 
 /**
  * Módulos (sidebar + rota, ver moduloCodigo em AppSidebar.tsx) que o usuário
@@ -42,7 +50,7 @@ async function calcularModulosRestritos(
 
   // VR: quem é do setor Recursos Humanos sempre vê, qualquer que seja o papel
   // (a visibilidade por papel/setor só consegue tirar módulo, nunca dar).
-  if (setor === SETOR_RH_VR) restritos.delete("vr");
+  if (vrSempreVisivel(papelCodigo, setor)) restritos.delete("vr");
 
   return [...restritos];
 }
@@ -61,7 +69,7 @@ async function calcularModulosBetaLiberados(
   const liberados = await listModulosBetaLiberadosPorPapel(papelCodigo);
 
   // VR: a equipe do RH já usa sem cadeado (mesma exceção de calcularModulosRestritos).
-  if (setor === SETOR_RH_VR && !liberados.includes("vr")) liberados.push("vr");
+  if (vrSempreVisivel(papelCodigo, setor) && !liberados.includes("vr")) liberados.push("vr");
 
   return liberados;
 }
@@ -83,10 +91,11 @@ export async function paraAuthUser(user: AppUser): Promise<AuthUser> {
     nome: user.nome,
     setor: user.setor ?? undefined,
     funcao: user.funcao ?? undefined,
-    avatar: user.avatarUrl ?? undefined,
+    avatar: avatarParaToken(user.id, user.avatarUrl),
     papelCodigo,
     modulosRestritos: await calcularModulosRestritos(papelCodigo, user.id, user.setor ?? undefined),
     modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo, user.setor ?? undefined),
+    camposEditaveisUsuario: await camposEditaveisPorPapel(papelCodigo),
   };
 }
 
@@ -99,9 +108,10 @@ export async function paraAuthUserDeDetalhado(usuario: UsuarioDetalhado): Promis
     nome: usuario.nome,
     setor: usuario.setor || undefined,
     funcao: usuario.funcao || undefined,
-    avatar: usuario.fotoUrl || undefined,
+    avatar: avatarParaToken(usuario.id, usuario.fotoUrl),
     papelCodigo,
     modulosRestritos: await calcularModulosRestritos(papelCodigo, usuario.id, usuario.setor || undefined),
     modulosBetaLiberados: await calcularModulosBetaLiberados(papelCodigo, usuario.setor || undefined),
+    camposEditaveisUsuario: await camposEditaveisPorPapel(papelCodigo),
   };
 }

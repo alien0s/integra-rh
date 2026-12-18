@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { addDays, parseISO } from 'date-fns'
+import { addDays, format, parseISO } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
-import { CalendarDays, Check, Clock, Coffee, Minus, Palmtree } from 'lucide-react'
+import { CalendarDays, Check, Clock, Coffee, Minus, Palmtree, TriangleAlert } from 'lucide-react'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -23,12 +23,15 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 import type {
   SolicitacaoFerias,
@@ -50,10 +53,26 @@ interface FeriasRequestCardProps {
   onCancelar?: (id: string, motivo?: string | null) => void
   /** Exclusão definitiva — só exposta pro ADMIN, independente de status (ver excluirSolicitacao na API). */
   onExcluir?: (id: string) => Promise<unknown> | void
+  /** Corrige a data de uma já APROVADA (ex.: divergência com o APS). */
+  onCorrigirDatas?: (id: string, dataInicio: string, dataFim: string) => Promise<unknown> | void
 }
 
-/** Rótulo e cores de cada status exibido no topo do card. */
-const STATUS_CONFIG: Record<
+/**
+ * Espelha PAPEIS_APROVAM_QUALQUER_ETAPA (apps/api/src/lib/feriasFluxo.ts) —
+ * hardcoded aqui também, até existir tela de configuração pra isso. Decide
+ * a 1ª etapa (PENDENTE) e a 3ª (Tesoureiro Assistente) de QUALQUER
+ * solicitação, mesmo sem ser responsável/dono da etapa — EXCETO a etapa do
+ * RH (AGUARDANDO_RH): aprovar a 1ª etapa por aqui só avança o pedido, ainda
+ * precisa passar pelo RH de verdade depois.
+ */
+const PAPEIS_APROVAM_QUALQUER_ETAPA = new Set(['ASSISTENTE'])
+
+/**
+ * Rótulo e cores de cada status exibido no topo do card — reaproveitado em
+ * FeriasOverview.tsx pro filtro de status em formato de pílula, pra não
+ * divergir das cores do próprio card.
+ */
+export const STATUS_CONFIG: Record<
   StatusSolicitacaoFerias,
   { label: string; className: string }
 > = {
@@ -91,6 +110,44 @@ const STATUS_CONFIG: Record<
     className:
       'bg-muted text-muted-foreground hover:bg-muted',
   },
+}
+
+/**
+ * Situação de uma férias APROVADA frente ao APS (ver SituacaoApsFerias na
+ * API) — substitui o rótulo/cor padrão de STATUS_CONFIG.APROVADA quando
+ * presente; os demais status (ainda em fluxo, recusado, cancelado) nunca
+ * passam por aqui. `aviso`, quando presente, vira um ícone com tooltip ao
+ * lado do Badge.
+ */
+export const SITUACAO_APS_CONFIG: Record<
+  NonNullable<SolicitacaoFerias['situacaoAps']>,
+  { label: string; className: string; aviso?: string }
+> = {
+  AGENDADO: {
+    label: 'Agendado',
+    className:
+      'bg-blue-100 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-400',
+  },
+  DIVERGENTE: {
+    label: 'Divergência com o APS',
+    className:
+      'bg-amber-100 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-400',
+    aviso:
+      'O APS tem uma data de férias diferente para essa pessoa — confira se a data foi digitada errada em algum dos dois lados.',
+  },
+  AGUARDANDO_LANCAMENTO: {
+    label: 'Aguardando lançamento no APS',
+    className: 'bg-muted text-muted-foreground',
+  },
+}
+
+/** Rótulo/cor do Badge de status no topo do card. */
+function configExibicao(
+  status: StatusSolicitacaoFerias,
+  situacaoAps: SolicitacaoFerias['situacaoAps'],
+): { label: string; className: string; aviso?: string } {
+  if (status === 'APROVADA' && situacaoAps) return SITUACAO_APS_CONFIG[situacaoAps]
+  return STATUS_CONFIG[status]
 }
 
 /** Só o primeiro nome — o card não tem espaço pra nome completo em cada etapa. */
@@ -167,6 +224,7 @@ export function FeriasRequestCard({
   onRejeitar,
   onCancelar,
   onExcluir,
+  onCorrigirDatas,
 }: FeriasRequestCardProps) {
   const {
     id,
@@ -196,11 +254,13 @@ export function FeriasRequestCard({
     periodoSugerido,
     motivoAjuste,
     observacoes,
+    situacaoAps,
   } = solicitacao
 
   // Período de férias como range para o calendário (somente visualização).
   const inicioFerias = parseISO(inicio)
   const fimFerias = addDays(inicioFerias, Math.max(dias - 1, 0))
+  const fimFeriasISO = format(fimFerias, 'yyyy-MM-dd')
 
   const [rejeicaoAberta, setRejeicaoAberta] = useState(false)
   const [motivo, setMotivo] = useState('')
@@ -209,6 +269,10 @@ export function FeriasRequestCard({
   const [aceitandoAjuste, setAceitandoAjuste] = useState(false)
   const [exclusaoAberta, setExclusaoAberta] = useState(false)
   const [excluindo, setExcluindo] = useState(false)
+  const [correcaoAberta, setCorrecaoAberta] = useState(false)
+  const [novoInicio, setNovoInicio] = useState(inicio)
+  const [novoFim, setNovoFim] = useState(fimFeriasISO)
+  const [corrigindo, setCorrigindo] = useState(false)
 
   function confirmarRejeicao() {
     onRejeitar?.(id, motivo.trim())
@@ -237,18 +301,31 @@ export function FeriasRequestCard({
       setExcluindo(false)
     }
   }
+  async function confirmarCorrecao() {
+    setCorrigindo(true)
+    try {
+      await onCorrigirDatas?.(id, novoInicio, novoFim)
+      setCorrecaoAberta(false)
+    } finally {
+      setCorrigindo(false)
+    }
+  }
 
   // Ninguém decide sobre a própria solicitação (a de si mesmo é gerida na aba
   // Pessoal — cancelar). Some com as ações no card da Visão geral. Exceção:
   // aceitar o ajuste do RH é sempre uma ação do próprio dono.
   const ehProprio = usuarioLogadoId !== undefined && userId === usuarioLogadoId
+  const aprovaQualquerEtapa = papel !== undefined && PAPEIS_APROVAM_QUALQUER_ETAPA.has(papel)
 
   const podeAprovarGestor =
     !ehProprio && status === 'PENDENTE' &&
-    (papel === 'GESTOR' || papel === 'COORDENADOR') &&
-    usuarioLogadoId !== undefined &&
-    solicitacao.responsaveisPrimeiraEtapaIds.includes(usuarioLogadoId) &&
-    !solicitacao.aprovadoresEtapa1Ids.includes(usuarioLogadoId)
+    (
+      aprovaQualquerEtapa ||
+      ((papel === 'GESTOR' || papel === 'COORDENADOR') &&
+        usuarioLogadoId !== undefined &&
+        solicitacao.responsaveisPrimeiraEtapaIds.includes(usuarioLogadoId) &&
+        !solicitacao.aprovadoresEtapa1Ids.includes(usuarioLogadoId))
+    )
   const podeAprovarRh =
     !ehProprio && status === 'AGUARDANDO_RH' && papel === 'RH'
   const podeConfirmarAssistente =
@@ -264,13 +341,21 @@ export function FeriasRequestCard({
   // CANCELADO nem dono). Útil pra limpar um lançamento errado direto da
   // Visão geral, sem precisar cancelar primeiro.
   const podeExcluirAdmin = papel === 'ADMIN'
+  // Corrigir aqui a data divergente do APS — mesmos papéis que já decidem
+  // férias (o gestor/coordenador específico do setor RH, se não tiver
+  // nenhum desses papéis, é autorizado só no backend — ver
+  // exigirCorrigirDatasFerias em ferias.routes.ts).
+  const podeCorrigirDatas =
+    situacaoAps === 'DIVERGENTE' &&
+    (papel === 'RH' || papel === 'ASSISTENTE' || papel === 'ADMIN' || papel === 'DP' || papel === 'COORDENADOR DP')
   const temAcao =
     podeAprovarGestor ||
     podeAprovarRh ||
     podeConfirmarAssistente ||
     podeCancelarGestao ||
     podeAceitarAjuste ||
-    podeExcluirAdmin
+    podeExcluirAdmin ||
+    podeCorrigirDatas
 
   // Aprovado só quando há um gestor que aprovou. Se passou de PENDENTE sem
   // gestor (fallback/setor sem gestor), a etapa foi dispensada — nesse caso a
@@ -290,14 +375,37 @@ export function FeriasRequestCard({
   const decisaoHistorica = solicitacao.origem === 'REGISTRO_MANUAL' ||
     (status === 'APROVADA' && !aprovadoRhEm && !solicitacao.etapaRhDispensada)
 
+  // RH aprova direto pra APROVADO na imensa maioria dos casos (3ª etapa
+  // deixou de ser padrão) — só passa de verdade pelo Tesoureiro Assistente
+  // no caso raro do solicitante ser o(a) coordenador(a) do setor RH (ver
+  // etapaAssistenteDispensada, lib/ferias.ts). Como isso só se sabe depois
+  // que o RH decide, a linha NEM APARECE enquanto ainda não chegou lá (senão
+  // mostraria "pendente" numa etapa que o pedido nem vai passar) — só quando
+  // já está esperando o Assistente de verdade, ou quando ele decidiu mesmo.
+  const mostrarEtapaAssistente =
+    status === 'AGUARDANDO_ASSISTENTE' ||
+    (status === 'APROVADA' && !solicitacao.etapaAssistenteDispensada)
+
+  const statusExibido = configExibicao(status, situacaoAps)
+
   return (
     <Card className="shadow-none">
       <CardHeader className="flex flex-row items-start justify-between pb-3">
         <div className="flex flex-col items-start gap-1.5">
           <div className="flex items-center gap-1.5">
-            <Badge variant="secondary" className={STATUS_CONFIG[status].className}>
-              {STATUS_CONFIG[status].label}
+            <Badge variant="secondary" className={statusExibido.className}>
+              {statusExibido.label}
             </Badge>
+            {statusExibido.aviso && (
+              <Tooltip>
+                <TooltipTrigger>
+                  <TriangleAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                </TooltipTrigger>
+                <TooltipContent className="w-56 whitespace-normal text-center normal-case" side="bottom">
+                  {statusExibido.aviso}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Badge variant="outline" className="gap-1 font-normal text-gray-600 dark:text-gray-400">
               {tipo === 'FOLGA' ? (
                 <Coffee className="h-3 w-3" />
@@ -363,8 +471,10 @@ export function FeriasRequestCard({
           </div>
         </div>
 
-        {/* Progresso de aprovação (gestor → RH → Tesoureiro Assistente). Sem gestor no setor, a
-            etapa foi dispensada — a linha nem aparece. */}
+        {/* Progresso de aprovação (gestor → RH, já final — Tesoureiro
+            Assistente só decide de verdade no caso raro do solicitante ser
+            o(a) coordenador(a) do setor RH, ver etapaAssistenteDispensada).
+            Sem gestor no setor, a etapa foi dispensada — a linha nem aparece. */}
         {status !== 'CANCELADA' && (
           <div className="flex flex-col gap-1">
             {estadoGestor !== 'dispensado' && (
@@ -387,12 +497,14 @@ export function FeriasRequestCard({
               estado={estadoRh}
               textoDispensado={solicitacao.etapaRhDispensada ? 'solicitante é do RH' : solicitacao.origem === 'REGISTRO_MANUAL' ? 'registro histórico' : 'fluxo anterior'}
             />
-            <EtapaProgresso
-              rotulo={decisaoHistorica ? 'Decisão registrada' : 'Tesoureiro Assistente'}
-              nome={aprovadoDpNome}
-              em={decididoEm}
-              estado={status === 'APROVADA' ? 'feito' : 'pendente'}
-            />
+            {mostrarEtapaAssistente && (
+              <EtapaProgresso
+                rotulo={decisaoHistorica ? 'Decisão registrada' : 'Tesoureiro Assistente'}
+                nome={aprovadoDpNome}
+                em={decididoEm}
+                estado={status === 'APROVADA' ? 'feito' : 'pendente'}
+              />
+            )}
           </div>
         )}
 
@@ -583,6 +695,79 @@ export function FeriasRequestCard({
                     onClick={confirmarExclusao}
                   >
                     {excluindo ? 'Excluindo…' : 'Excluir'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+
+          {/* Corrigir data divergente do APS, direto aqui (alternativa a
+              corrigir lá no APS — ver DIVERGENTE em SITUACAO_APS_CONFIG). */}
+          {podeCorrigirDatas && (
+            <Dialog
+              open={correcaoAberta}
+              onOpenChange={(aberto) => {
+                setCorrecaoAberta(aberto)
+                if (aberto) {
+                  setNovoInicio(inicio)
+                  setNovoFim(fimFeriasISO)
+                }
+              }}
+            >
+              <DialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-amber-300 text-amber-700 transition-colors hover:bg-amber-50 dark:border-amber-900/60 dark:text-amber-400 dark:hover:bg-amber-950/40"
+                >
+                  Corrigir data
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Corrigir data das férias</DialogTitle>
+                  <DialogDescription>
+                    O APS tem uma data diferente para as férias de {funcionarioNome}. Ajuste
+                    aqui se o erro foi aqui — se o erro foi no APS, corrija por lá em vez disso.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={`corrigir-inicio-${id}`}>Início</Label>
+                    <Input
+                      id={`corrigir-inicio-${id}`}
+                      type="date"
+                      value={novoInicio}
+                      onChange={(e) => setNovoInicio(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={`corrigir-fim-${id}`}>Término</Label>
+                    <Input
+                      id={`corrigir-fim-${id}`}
+                      type="date"
+                      value={novoFim}
+                      onChange={(e) => setNovoFim(e.target.value)}
+                    />
+                  </div>
+                </div>
+                {novoInicio && novoFim && novoFim < novoInicio && (
+                  <p className="text-xs text-destructive">
+                    O término não pode ser antes do início.
+                  </p>
+                )}
+                <DialogFooter>
+                  <DialogClose asChild>
+                    <Button variant="ghost" size="sm" disabled={corrigindo}>
+                      Cancelar
+                    </Button>
+                  </DialogClose>
+                  <Button
+                    size="sm"
+                    disabled={corrigindo || !novoInicio || !novoFim || novoFim < novoInicio}
+                    onClick={confirmarCorrecao}
+                  >
+                    {corrigindo ? 'Salvando…' : 'Salvar'}
                   </Button>
                 </DialogFooter>
               </DialogContent>

@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { toast } from '@/hooks/use-toast'
+import { logsService } from '@/features/logs/services/logsService'
 import { NIVEL_CEFR_LABEL } from '@/lib/cursos'
 import type { NivelCEFR, NovoIdiomaInput } from '../types'
 
@@ -57,6 +58,13 @@ export function NewIdiomaModal({ children, onCriar }: NewIdiomaModalProps) {
         duration: 4000,
       })
     } catch (error) {
+      logsService.reportarErro({
+        modulo: 'cursos',
+        rota: 'NewIdiomaModal.handleSubmit',
+        codigo: 'CADASTRO_IDIOMA_FALHOU',
+        mensagem: error instanceof Error ? error.message : 'Falha ao salvar o idioma',
+        stack: error instanceof Error ? (error.stack ?? null) : null,
+      })
       toast({
         title: 'Não foi possível cadastrar',
         description: error instanceof Error ? error.message : 'Tente novamente.',

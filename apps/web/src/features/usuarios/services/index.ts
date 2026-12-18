@@ -1,4 +1,4 @@
-export { usuariosService } from './usuariosService'
+export { usuariosService, peekUsuarios } from './usuariosService'
 export type { ResultadoImportacao } from './usuariosService'
 export {
   exportarUsuariosExcel,

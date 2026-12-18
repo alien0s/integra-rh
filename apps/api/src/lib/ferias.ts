@@ -2,7 +2,12 @@ import postgres from "postgres";
 
 import { responsaveisPrimeiraEtapaSql, statusAposChefiaSql } from "./feriasFluxo.js";
 import { getDatabase } from "./database.js";
-import { buscarFeriasAgendadasLegado, buscarUltimaFeriasEsocial } from "./mssql.js";
+import {
+  buscarFeriasAgendadasLegado,
+  buscarFeriasAgendadasLegadoEmLote,
+  buscarUltimaFeriasEsocial,
+} from "./mssql.js";
+import { emitirParaUsuarios } from "./notificacoes.js";
 
 /**
  * Módulo de Férias/Folga — leitura e escrita das solicitações (tabela
@@ -205,6 +210,16 @@ export type StatusFeriasFront =
 /** Origem da solicitação: pedido normal do colaborador ou lançamento manual do RH. */
 export type OrigemFerias = "SOLICITACAO" | "REGISTRO_MANUAL";
 
+/**
+ * Situação de uma férias já APROVADA frente ao que está lançado no APS (folha
+ * de pagamento oficial) — substitui o e-mail que o RH mandava pra avisar que
+ * uma férias foi aprovada. Só calculado na leitura (nunca gravado no banco,
+ * nunca escreve no APS) — ver anexarSituacaoAps. `undefined` fora da Visão
+ * Geral (histórico pessoal, calendário da equipe) ou quando a solicitação
+ * ainda não está APROVADA.
+ */
+export type SituacaoApsFerias = "AGENDADO" | "DIVERGENTE" | "AGUARDANDO_LANCAMENTO";
+
 /** Solicitação com os dados do colaborador (para a Visão geral). */
 export interface SolicitacaoFeriasDTO {
   id: string;
@@ -224,9 +239,19 @@ export interface SolicitacaoFeriasDTO {
   papelEtapaAtual: string | null;
   /** Solicitante RH segue direto ao Assistente, sem registrar aprovação fictícia. */
   etapaRhDispensada: boolean;
+  /**
+   * O RH já aprova DIRETO pra APROVADO (não é mais uma 3ª etapa padrão) —
+   * true quando foi assim que esta solicitação virou APROVADA (quem decidiu
+   * por último é o MESMO que aprovou a etapa de RH). false no caso raro
+   * (solicitante é o(a) coordenador(a) do setor RH): aí passou de verdade
+   * pelo Tesoureiro Assistente, que decidiu por último.
+   */
+  etapaAssistenteDispensada: boolean;
   funcionarioNome: string;
   matricula: string;
   cicloFerias: string;
+  /** Ciclo aquisitivo A QUE ESSE PEDIDO PERTENCE (início do pedido, não "hoje"), só o(s) ano(s): "2025/2026". */
+  cicloAno: string;
   avatarUrl: string;
   iniciais: string;
   dias: number;
@@ -234,6 +259,8 @@ export interface SolicitacaoFeriasDTO {
   diasVendidos: number;
   inicio: string;
   periodo: string;
+  /** Dia em que volta ao trabalho (fim + 1), ex.: "16 Dez 2026" — usado no card "Em férias". */
+  volta: string;
   dataSolicitacao: string;
   diasRestantes: number;
   diasTotais: number;
@@ -259,6 +286,8 @@ export interface SolicitacaoFeriasDTO {
   ajusteSugeridoPorNome?: string;
   ajusteSugeridoEm?: string;
   motivoAjuste?: string;
+  /** Ver SituacaoApsFerias — só populado na Visão Geral, ver anexarSituacaoAps. */
+  situacaoAps?: SituacaoApsFerias;
 }
 
 /** Item do histórico do próprio colaborador (aba Pessoal). */
@@ -322,6 +351,17 @@ export interface FeriasResumoDTO {
   proximaAprovada: {
     diasParaInicio: number;
     periodo: string;
+    /** true quando hoje já está dentro do período (está de férias). */
+    emAndamento: boolean;
+    /**
+     * 1º dia útil depois do fim das férias ("YYYY-MM-DD"): pula sábado,
+     * domingo e feriados cadastrados (tabela feriados).
+     */
+    dataRetorno: string;
+    /** Dias corridos de hoje até a dataRetorno. */
+    diasParaRetorno: number;
+    /** Feriados entre o fim das férias e o retorno (que empurraram a volta). */
+    feriadosAntesDoRetorno: { data: string; nome: string }[];
   } | null;
 }
 
@@ -386,10 +426,22 @@ interface LinhaSolicitacao {
   aprovadoresEtapa1Nomes: string[] | null;
   aprovadoresEtapa1Ids: string[] | null;
   papelEtapaAtual: string | null;
+  etapaAssistenteDispensada: boolean;
   funcionarioNome: string;
   funcionarioEmail: string;
   avatarUrl: string | null;
   data_admissao: unknown;
+  /** Só pra comparar com o APS (anexarSituacaoAps) — nunca entra no DTO. */
+  cpf: string | null;
+  /**
+   * Preenchidos só quando a linha veio da sincronização automática com o APS
+   * (sincronizarFeriasAgendadaLegado/sincronizarFeriasLegado) — ver
+   * anexarSituacaoAps: uma linha assim JÁ É o dado do APS, não precisa
+   * comparar (e às vezes nem dá: TEMP_Payment é tabela de estágio, a linha de
+   * origem pode já ter sumido de lá sem que a férias tenha deixado de valer).
+   */
+  legado_pagamento_id: number | null;
+  legado_evento_id: number | null;
   aprovadoGestorNome: string | null;
   aprovadoGestorEm: string | null;
   aprovadoRhNome: string | null;
@@ -409,6 +461,7 @@ interface LinhaSolicitacao {
 const SELECT_SOLICITACAO = (sql: ReturnType<typeof postgres>) => sql`
   SELECT f.id, f.tipo, f.status, f.dias, f.dias_vendidos, f.observacoes,
          f.data_inicio, f.data_fim,
+         f.legado_pagamento_id, f.legado_evento_id,
          to_char(f.created_at, 'DD/MM/YYYY') AS "dataSolicitacao",
          f.motivo_recusa,
          f.origem,
@@ -436,6 +489,13 @@ const SELECT_SOLICITACAO = (sql: ReturnType<typeof postgres>) => sql`
             WHERE fp.grupo = e.grupo AND fp.etapa = f.status),
            CASE f.status WHEN 'APROVADO_GESTOR' THEN 'RH' WHEN 'APROVADO_RH' THEN 'ASSISTENTE' END
          ) AS "papelEtapaAtual",
+         -- RH aprova direto pra APROVADO na imensa maioria dos casos (3ª
+         -- etapa deixou de ser padrão) — só passa de verdade pelo
+         -- Tesoureiro Assistente quando quem pediu é o(a) coordenador(a) do
+         -- próprio setor RH (ver aprovarRhSolicitacao). Sinal: quem decidiu
+         -- por último é o MESMO que aprovou a etapa de RH.
+         (f.status = 'APROVADO' AND f.aprovado_rh_por IS NOT NULL
+           AND f.aprovado_rh_por = f.aprovado_por) AS "etapaAssistenteDispensada",
          u.id            AS "userId",
          u.setor_id      AS "setorId",
          ru.codigo       AS "solicitantePapel",
@@ -443,6 +503,7 @@ const SELECT_SOLICITACAO = (sql: ReturnType<typeof postgres>) => sql`
          u.email         AS "funcionarioEmail",
          u.avatar_url    AS "avatarUrl",
          u.data_admissao AS data_admissao,
+         u.cpf           AS cpf,
          ag.nome         AS "aprovadoGestorNome",
          rh.nome         AS "aprovadoRhNome",
          ap.nome         AS "aprovadoDpNome",
@@ -474,6 +535,9 @@ function statusParaFront(status: StatusDB): StatusFeriasFront {
 function paraDTO(linha: LinhaSolicitacao): SolicitacaoFeriasDTO {
   const inicio = paraData(linha.data_inicio) ?? new Date();
   const fim = paraData(linha.data_fim) ?? inicio;
+  const volta = new Date(fim);
+  volta.setDate(volta.getDate() + 1);
+  const cicloDoPedido = cicloAquisitivoVigente(paraData(linha.data_admissao), inicio);
   return {
     id: linha.id,
     tipo: linha.tipo,
@@ -484,15 +548,18 @@ function paraDTO(linha: LinhaSolicitacao): SolicitacaoFeriasDTO {
     aprovadoresEtapa1Ids: linha.aprovadoresEtapa1Ids ?? [],
     papelEtapaAtual: linha.papelEtapaAtual,
     etapaRhDispensada: linha.origem === "SOLICITACAO" && linha.solicitantePapel === "RH" && !linha.aprovadoRhEm,
+    etapaAssistenteDispensada: linha.etapaAssistenteDispensada,
     funcionarioNome: linha.funcionarioNome,
     matricula: "",
     cicloFerias: formatarCiclo(paraData(linha.data_admissao)),
+    cicloAno: cicloDoPedido ? formatarCicloAno(cicloDoPedido.inicio, cicloDoPedido.fim) : "—",
     avatarUrl: montarAvatarUrl(linha.userId, linha.avatarUrl),
     iniciais: gerarIniciais(linha.funcionarioNome),
     dias: linha.dias,
     diasVendidos: linha.dias_vendidos,
     inicio: inicio.toISOString().slice(0, 10),
     periodo: formatarPeriodo(inicio, fim),
+    volta: formatarPeriodoResumo(volta.toISOString().slice(0, 10)),
     dataSolicitacao: linha.dataSolicitacao,
     // Saldo aproximado (refinar depois): total 30, resta 30 - dias do pedido.
     diasRestantes: Math.max(0, DIAS_FERIAS_CICLO - linha.dias),
@@ -522,6 +589,181 @@ function periodoSugerido(linha: LinhaSolicitacao): string | undefined {
   const inicio = paraData(linha.data_inicio_sugerida);
   const fim = paraData(linha.data_fim_sugerida);
   return inicio && fim ? formatarPeriodo(inicio, fim) : undefined;
+}
+
+/**
+ * Compara cada solicitação já APROVADA com o que está lançado no APS (folha
+ * de pagamento) pra aquela mesma pessoa, preenchendo `situacaoAps` — ver
+ * SituacaoApsFerias. Muta `dtos` in-place. Só usado pela Visão Geral
+ * (listSolicitacoes/listVisaoGeral) — histórico pessoal e calendário da
+ * equipe nunca chamam isso, então `situacaoAps` fica sempre undefined lá.
+ *
+ * Resiliente: se o APS estiver indisponível ou a consulta falhar, não anota
+ * nada (fica tudo undefined) em vez de quebrar a tela.
+ */
+/** IDs das linhas que vieram direto da sincronização com o APS — ver anexarSituacaoAps. */
+function idsOrigemLegado(linhas: LinhaSolicitacao[]): Set<string> {
+  return new Set(
+    linhas
+      .filter((l) => l.legado_pagamento_id !== null || l.legado_evento_id !== null)
+      .map((l) => l.id),
+  );
+}
+
+async function anexarSituacaoAps(
+  dtos: SolicitacaoFeriasDTO[],
+  cpfPorUserId: Map<string, string | null>,
+  idsOrigemLegado: Set<string>,
+): Promise<void> {
+  const aprovadas = dtos.filter((d) => d.status === "APROVADA");
+  if (aprovadas.length === 0) return;
+
+  // Veio direto da sincronização com o APS (pagamento previsto ou eSocial
+  // confirmado) — a linha JÁ É o dado do APS por construção, não tem o que
+  // comparar. Importante: TEMP_Payment é tabela de ESTÁGIO (nome já diz) —
+  // a linha de origem pode ter saído de lá (virado folha definitiva, por
+  // exemplo) sem que a férias tenha deixado de valer; sem este desvio, ela
+  // cairia em AGUARDANDO_LANCAMENTO ou DIVERGENTE à toa.
+  const aComparar: SolicitacaoFeriasDTO[] = [];
+  for (const dto of aprovadas) {
+    if (idsOrigemLegado.has(dto.id)) dto.situacaoAps = "AGENDADO";
+    else aComparar.push(dto);
+  }
+
+  if (aComparar.length > 0) {
+    try {
+      const porCpf = await buscarFeriasAgendadasLegadoEmLote();
+      for (const dto of aComparar) {
+        const cpf = cpfPorUserId.get(dto.userId)?.replace(/\D/g, "") ?? "";
+        const doAps = cpf ? porCpf.get(cpf) : undefined;
+        if (!doAps || doAps.length === 0) {
+          dto.situacaoAps = "AGUARDANDO_LANCAMENTO";
+        } else if (doAps.some((a) => a.dataInicio === dto.inicio)) {
+          dto.situacaoAps = "AGENDADO";
+        } else {
+          dto.situacaoAps = "DIVERGENTE";
+        }
+      }
+    } catch (erro) {
+      console.error("Falha ao comparar férias aprovadas com o APS:", erro);
+    }
+  }
+
+  await reconciliarNotificacoesDivergenciaAps(aprovadas);
+}
+
+/** Tipo da notificação de divergência — ver reconciliarNotificacoesDivergenciaAps. */
+const TIPO_NOTIFICACAO_DIVERGENCIA_APS = "DIVERGENCIA_APS_FERIAS";
+
+/**
+ * Avisa o gestor e o coordenador do setor Recursos Humanos quando uma férias
+ * aprovada diverge do APS (ver anexarSituacaoAps) — substitui o e-mail
+ * manual. Idempotente: só cria 1 notificação por solicitação (nunca
+ * duplica a cada vez que a Visão Geral é aberta) e some sozinha quando a
+ * solicitação deixa de divergir (corrigida aqui ou no APS).
+ *
+ * Resiliente: falha aqui nunca quebra a listagem da Visão Geral.
+ */
+async function reconciliarNotificacoesDivergenciaAps(
+  dtosAprovados: SolicitacaoFeriasDTO[],
+): Promise<void> {
+  try {
+    const sql = getDatabase();
+    const divergentes = dtosAprovados.filter((d) => d.situacaoAps === "DIVERGENTE");
+    const resolvidosIds = dtosAprovados
+      .filter((d) => d.situacaoAps && d.situacaoAps !== "DIVERGENTE")
+      .map((d) => d.id);
+
+    // Já não diverge mais (corrigida aqui ou no APS) — some a notificação.
+    if (resolvidosIds.length > 0) {
+      await sql`
+        DELETE FROM notificacoes
+        WHERE tipo = ${TIPO_NOTIFICACAO_DIVERGENCIA_APS}
+          AND referencia_tabela = 'ferias_solicitacoes'
+          AND referencia_id = ANY(${resolvidosIds})
+      `;
+    }
+    if (divergentes.length === 0) return;
+
+    const divergentesIds = divergentes.map((d) => d.id);
+    const jaNotificadas = await sql<{ referencia_id: string }[]>`
+      SELECT DISTINCT referencia_id FROM notificacoes
+      WHERE tipo = ${TIPO_NOTIFICACAO_DIVERGENCIA_APS}
+        AND referencia_tabela = 'ferias_solicitacoes'
+        AND referencia_id = ANY(${divergentesIds})
+    `;
+    const idsJaNotificados = new Set(jaNotificadas.map((r) => r.referencia_id));
+    const novas = divergentes.filter((d) => !idsJaNotificados.has(d.id));
+    if (novas.length === 0) return;
+
+    const { gestorId, coordenadorId } = await buscarGestorECoordenadorRh();
+    const destinatarios = [gestorId, coordenadorId].filter(
+      (id): id is string => Boolean(id),
+    );
+    if (destinatarios.length === 0) return;
+
+    for (const dto of novas) {
+      await emitirParaUsuarios(destinatarios, {
+        atorId: null,
+        tipo: TIPO_NOTIFICACAO_DIVERGENCIA_APS,
+        acao: `férias de ${dto.funcionarioNome} aprovadas com data diferente da lançada no APS`,
+        detalhe: dto.periodo,
+        referenciaTabela: "ferias_solicitacoes",
+        referenciaId: dto.id,
+        requerAcao: false,
+      });
+    }
+  } catch (erro) {
+    console.error("Falha ao avisar divergência de férias com o APS:", erro);
+  }
+}
+
+/**
+ * IDs do gestor (papel GESTOR) e do coordenador (papel COORDENADOR) do setor
+ * "Recursos Humanos" — ver `setor.gestor_id`/`manager_id`
+ * (responsaveisPrimeiraEtapaSql em feriasFluxo.ts já documenta esse
+ * significado). São eles quem a divergência com o APS avisa, e quem pode
+ * corrigir a data aqui em vez de no APS (ver corrigirDatasAprovada).
+ */
+export async function buscarGestorECoordenadorRh(): Promise<{
+  gestorId: string | null;
+  coordenadorId: string | null;
+}> {
+  const sql = getDatabase();
+  const [setor] = await sql<{ gestor_id: string | null; manager_id: string | null }[]>`
+    SELECT gestor_id, manager_id FROM setor WHERE nome = 'Recursos Humanos' LIMIT 1
+  `;
+  return { gestorId: setor?.gestor_id ?? null, coordenadorId: setor?.manager_id ?? null };
+}
+
+/**
+ * Corrige a data de uma férias já APROVADA — usado quando a Visão Geral
+ * aponta divergência com o APS (situacaoAps === "DIVERGENTE") e o
+ * gestor/coordenador do RH decide corrigir aqui em vez de no APS. Não reabre
+ * o fluxo de aprovação (seria sugerirAjusteSolicitacao, pra etapas em
+ * andamento) — só ajusta a linha já decidida. Retorna null se a solicitação
+ * não existir ou não estiver mais APROVADA (corrida com outra ação).
+ */
+export async function corrigirDatasAprovada(
+  id: string,
+  novoInicioISO: string,
+  novoFimISO: string,
+): Promise<SolicitacaoFeriasDTO | null> {
+  const sql = getDatabase();
+  const inicio = dataLocalDeISO(novoInicioISO);
+  const fim = dataLocalDeISO(novoFimISO);
+  if (fim < inicio) {
+    throw new SolicitacaoFeriasInvalidaError("A data de término não pode ser antes do início.");
+  }
+  const dias = Math.round((fim.getTime() - inicio.getTime()) / 86_400_000) + 1;
+
+  const atualizado = await sql`
+    UPDATE ferias_solicitacoes
+    SET data_inicio = ${novoInicioISO}, data_fim = ${novoFimISO}, dias = ${dias}
+    WHERE id = ${id} AND status = 'APROVADO'
+  `;
+  if (atualizado.count === 0) return null;
+  return recarregarDTO(sql, id);
 }
 
 /* ── Consultas ─────────────────────────────────────────────────────────── */
@@ -560,7 +802,13 @@ export async function listSolicitacoes(
     }
     ORDER BY f.created_at DESC
   `;
-  return linhas.map(paraDTO);
+  const dtos = linhas.map(paraDTO);
+  await anexarSituacaoAps(
+    dtos,
+    new Map(linhas.map((l) => [l.userId, l.cpf])),
+    idsOrigemLegado(linhas),
+  );
+  return dtos;
 }
 
 /** Histórico do próprio colaborador (aba Pessoal). */
@@ -579,12 +827,12 @@ export async function listMinhasSolicitacoes(
     const tipoLabel = linha.tipo === "FOLGA" ? "Folga" : "Férias";
     const detalhe =
       linha.dias_vendidos > 0
-        ? `${linha.dias} dias corridos + ${linha.dias_vendidos} vendidos`
-        : `${linha.dias} dias corridos`;
-    // Ciclo do INÍCIO do pedido, não o ciclo "vigente hoje" — um pedido
-    // antecipado já pertence ao próximo ciclo (ver cicloAquisitivoFim em
-    // getResumoFerias/NovaSolicitacaoForm).
-    const cicloDoPedido = cicloAquisitivoVigente(paraData(linha.data_admissao), inicio);
+        ? `${linha.dias} dias + ${linha.dias_vendidos} vendidos`
+        : `${linha.dias} dias`;
+    // CLT: as férias gozadas referem-se ao período aquisitivo JÁ COMPLETO —
+    // o ciclo anterior ao que está correndo na data de início do pedido.
+    const umAnoAntes = new Date(inicio.getFullYear() - 1, inicio.getMonth(), inicio.getDate());
+    const cicloDoPedido = cicloAquisitivoVigente(paraData(linha.data_admissao), umAnoAntes);
     return {
       id: linha.id,
       periodo: formatarPeriodo(inicio, fim),
@@ -658,10 +906,29 @@ export async function getResumoFerias(userId: string): Promise<FeriasResumoDTO> 
     ORDER BY data_inicio ASC
     LIMIT 1
   `;
+  // Retorno = 1º dia útil após o fim: nem sábado/domingo nem feriado
+  // cadastrado. Janela de 15 dias basta (nenhum feriado prolongado passa disso).
+  const retorno = proxima
+    ? await sql<{ dia: string; feriado: string | null }[]>`
+        SELECT to_char(d, 'YYYY-MM-DD') AS dia, f.nome AS feriado
+        FROM generate_series(${proxima.fim}::date + 1, ${proxima.fim}::date + 15, interval '1 day') AS d
+        LEFT JOIN feriados f ON f.data = d::date
+        ORDER BY d
+      `
+    : [];
+  const diaRetorno = retorno.find(
+    (r) => !r.feriado && ![0, 6].includes(dataLocalDeISO(r.dia).getDay()),
+  );
   const proximaAprovada = proxima
     ? {
         diasParaInicio: Math.max(0, diasAte(proxima.inicio)),
         periodo: formatarPeriodo(dataLocalDeISO(proxima.inicio), dataLocalDeISO(proxima.fim)),
+        emAndamento: diasAte(proxima.inicio) <= 0,
+        dataRetorno: diaRetorno?.dia ?? retorno[0]?.dia ?? proxima.fim,
+        diasParaRetorno: diasAte(diaRetorno?.dia ?? proxima.fim),
+        feriadosAntesDoRetorno: retorno
+          .filter((r) => r.feriado && (!diaRetorno || r.dia < diaRetorno.dia))
+          .map((r) => ({ data: r.dia, nome: r.feriado! })),
       }
     : null;
 
@@ -1044,11 +1311,12 @@ export async function sincronizarFeriasLegado(
 }
 
 /**
- * Importa férias já AGENDADAS na folha do APS (pagamento previsto,
- * dbo.TEMP_Payment) — diferente de sincronizarFeriasLegado (eSocial, só
- * depois de encerrada): aqui é uma previsão que pode mudar até a data
- * chegar, por isso cada pagamento (`legado_pagamento_id`) é atualizado, não
- * só criado uma vez. Nunca mexe em solicitações normais, registros manuais,
+ * Importa férias já AGENDADAS no APS — pagamento previsto (dbo.TEMP_Payment)
+ * e agenda de férias (Virtual_Relationship_Row 143982), ver
+ * buscarFeriasAgendadasLegado — diferente de sincronizarFeriasLegado
+ * (eSocial, só depois de encerrada): aqui é uma previsão que pode mudar até a
+ * data chegar, por isso cada pagamento (`legado_pagamento_id`) / período da
+ * agenda (chave nas observações) é atualizado, não só criado uma vez. Nunca mexe em solicitações normais, registros manuais,
  * ou nas importadas do eSocial (histórico passado continua intocado). O
  * chamador abre a transação; no login, comSavepoint isola falhas do APS.
  */
@@ -1070,10 +1338,24 @@ export async function sincronizarFeriasAgendadaLegado(
   await sql`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
 
   for (const evento of agendadas) {
-    const [existente] = await sql<{ id: string; user_id: string; origem: string; status: string }[]>`
-      SELECT id, user_id, origem, status FROM ferias_solicitacoes
-      WHERE legado_pagamento_id = ${evento.idPagamento}
-    `;
+    // Pagamento: identificado por legado_pagamento_id. Agenda: não tem coluna
+    // própria — a chave "<linha>/<período>" vai nas observações (texto fixo
+    // gerado aqui), o que permite achar e atualizar a mesma solicitação
+    // quando o DP muda as datas na agenda.
+    const observacoes = evento.fonte === "PAGAMENTO"
+      ? `Agendado automaticamente na folha do APS (pagamento #${evento.idPagamento}).`
+      : `Agendado automaticamente na agenda de férias do APS (agenda #${evento.chaveAgenda}).`;
+    const [existente] = evento.fonte === "PAGAMENTO"
+      ? await sql<{ id: string; user_id: string; origem: string; status: string }[]>`
+          SELECT id, user_id, origem, status FROM ferias_solicitacoes
+          WHERE legado_pagamento_id = ${evento.idPagamento}
+        `
+      : await sql<{ id: string; user_id: string; origem: string; status: string }[]>`
+          SELECT id, user_id, origem, status FROM ferias_solicitacoes
+          WHERE user_id = ${userId} AND legado_pagamento_id IS NULL
+            AND legado_evento_id IS NULL AND observacoes = ${observacoes}
+          LIMIT 1
+        `;
     if (existente && (existente.user_id !== userId || existente.origem !== 'REGISTRO_MANUAL' || existente.status !== 'APROVADO')) {
       totais.ignorados++;
       continue;
@@ -1097,7 +1379,6 @@ export async function sincronizarFeriasAgendadaLegado(
       (new Date(evento.dataFim).getTime() - new Date(evento.dataInicio).getTime()) / 86_400_000,
     ) + 1;
     const ciclo = cicloAquisitivoVigente(paraData(u.data_admissao), new Date(evento.dataInicio));
-    const observacoes = `Agendado automaticamente na folha do APS (pagamento #${evento.idPagamento}).`;
 
     if (existente) {
       const atualizado = await sql`
@@ -1114,6 +1395,8 @@ export async function sincronizarFeriasAgendadaLegado(
       continue;
     }
 
+    // Sem ON CONFLICT na agenda (não há coluna única): a linha de users
+    // travada acima + a checagem de sobreposição já impedem duplicata.
     const inserido = await sql`
       INSERT INTO ferias_solicitacoes (
         user_id, tipo, data_inicio, data_fim, dias, observacoes,
@@ -1123,7 +1406,7 @@ export async function sincronizarFeriasAgendadaLegado(
         ${userId}, 'FERIAS', ${evento.dataInicio}, ${evento.dataFim}, ${dias}, ${observacoes},
         ${ciclo?.inicio ?? null}, ${ciclo?.fim ?? null},
         'APROVADO', 'REGISTRO_MANUAL', TRUE, ${evento.idPagamento}
-      ) ON CONFLICT (legado_pagamento_id) DO NOTHING
+      ) ON CONFLICT DO NOTHING
     `;
     if (inserido.count > 0) totais.inseridos++;
     else totais.ignorados++;
@@ -1150,13 +1433,21 @@ async function recarregarDTO(
  * RH ou Assistente, solicitante RH) quando TODOS os responsáveis tiverem
  * aprovado — enquanto faltar alguém, devolve o DTO ainda com status
  * PENDENTE. Retorna null se a solicitação não existir, não estiver mais
- * PENDENTE, ou `aprovadorId` não for um dos responsáveis (a autorização de
- * papel/rota já barra isso antes — ver podeDecidirEtapa — aqui é só a
- * última trava).
+ * PENDENTE, ou `aprovadorId` não for um dos responsáveis nem `bypassTudo`
+ * (a autorização de papel/rota já barra isso antes — ver podeDecidirEtapa —
+ * aqui é só a última trava).
+ *
+ * `bypassTudo` (ver PAPEIS_APROVAM_QUALQUER_ETAPA, lib/feriasFluxo.ts): quem
+ * tem esse privilégio decide a etapa sozinho — a aprovação dele já basta pra
+ * avançar o status, mesmo que os responsáveis de verdade (gestor/coordenador
+ * do setor) ainda não tenham aprovado. A aprovação ainda é registrada em
+ * ferias_aprovacoes_etapa1 (aparece em "já aprovado por"), só não espera os
+ * outros.
  */
 export async function aprovarEtapa1(
   id: string,
   aprovadorId: string,
+  bypassTudo = false,
 ): Promise<SolicitacaoFeriasDTO | null> {
   const sql = getDatabase();
 
@@ -1168,9 +1459,8 @@ export async function aprovarEtapa1(
     WHERE f.id = ${id}
     FOR UPDATE OF f
   `;
-  if (!info || info.status !== "PENDENTE" || !info.responsaveisIds.includes(aprovadorId)) {
-    return null;
-  }
+  if (!info || info.status !== "PENDENTE") return null;
+  if (!bypassTudo && !info.responsaveisIds.includes(aprovadorId)) return null;
 
   await sql`
     INSERT INTO ferias_aprovacoes_etapa1 (solicitacao_id, aprovador_id)
@@ -1178,16 +1468,20 @@ export async function aprovarEtapa1(
     ON CONFLICT (solicitacao_id, aprovador_id) DO NOTHING
   `;
 
-  const [{ faltam }] = await sql<{ faltam: number }[]>`
-    SELECT COUNT(*)::int AS faltam
-    FROM unnest(${info.responsaveisIds}::uuid[]) AS r(id)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM ferias_aprovacoes_etapa1
-      WHERE solicitacao_id = ${id} AND aprovador_id = r.id
-    )
-  `;
+  let completo = bypassTudo;
+  if (!completo) {
+    const [{ faltam }] = await sql<{ faltam: number }[]>`
+      SELECT COUNT(*)::int AS faltam
+      FROM unnest(${info.responsaveisIds}::uuid[]) AS r(id)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM ferias_aprovacoes_etapa1
+        WHERE solicitacao_id = ${id} AND aprovador_id = r.id
+      )
+    `;
+    completo = faltam === 0;
+  }
 
-  if (faltam === 0) {
+  if (completo) {
     await sql`
       UPDATE ferias_solicitacoes f
       SET status = ${statusAposChefiaSql(sql)},
@@ -1201,18 +1495,44 @@ export async function aprovarEtapa1(
   return recarregarDTO(sql, id);
 }
 
-/** 2ª etapa: RH analisa os demais solicitantes e encaminha ao Assistente. */
+/**
+ * 2ª etapa: RH analisa. Desde que o Tesoureiro Assistente deixou de ser uma
+ * 3ª etapa padrão, essa aprovação do RH já é FINAL pra praticamente todo
+ * mundo (vai direto pra APROVADO) — EXCETO quando quem pediu é o(a)
+ * coordenador(a) do próprio setor Recursos Humanos: aí ela efetivamente
+ * seria RH decidindo sobre o próprio setor, então a decisão final cai pro
+ * Tesoureiro Assistente (mesmo espírito de "RH solicitante não revisa o
+ * próprio pedido", ver statusAposChefiaSql) — fica APROVADO_RH aguardando
+ * ele, igual era o fluxo padrão de todo mundo antes.
+ */
 export async function aprovarRhSolicitacao(
   id: string,
   rhId: string,
 ): Promise<SolicitacaoFeriasDTO | null> {
   const sql = getDatabase();
-  const atualizado = await sql`
-    UPDATE ferias_solicitacoes
-    SET status = 'APROVADO_RH', aprovado_rh_por = ${rhId},
-        aprovado_rh_em = NOW(), motivo_recusa = NULL
-    WHERE id = ${id} AND status = 'APROVADO_GESTOR'
+
+  const [info] = await sql<{ userId: string }[]>`
+    SELECT user_id AS "userId" FROM ferias_solicitacoes WHERE id = ${id} AND status = 'APROVADO_GESTOR'
+    FOR UPDATE
   `;
+  if (!info) return null;
+
+  const { coordenadorId } = await buscarGestorECoordenadorRh();
+  const decisaoFinalEhDoAssistente = coordenadorId !== null && info.userId === coordenadorId;
+
+  const atualizado = decisaoFinalEhDoAssistente
+    ? await sql`
+        UPDATE ferias_solicitacoes
+        SET status = 'APROVADO_RH', aprovado_rh_por = ${rhId},
+            aprovado_rh_em = NOW(), motivo_recusa = NULL
+        WHERE id = ${id} AND status = 'APROVADO_GESTOR'
+      `
+    : await sql`
+        UPDATE ferias_solicitacoes
+        SET status = 'APROVADO', aprovado_rh_por = ${rhId}, aprovado_rh_em = NOW(),
+            aprovado_por = ${rhId}, decidido_em = NOW(), confirmado = TRUE, motivo_recusa = NULL
+        WHERE id = ${id} AND status = 'APROVADO_GESTOR'
+      `;
   if (atualizado.count === 0) return null;
   return recarregarDTO(sql, id);
 }
@@ -1509,8 +1829,10 @@ export interface ColaboradorPendenteFeriasDTO {
   diasParaFimDoCiclo: number;
 }
 
-/** Visão geral do DP/RH: quem vai entrar de férias e quem precisa tirar. */
+/** Visão geral do DP/RH: quem já está de férias, quem vai entrar e quem precisa tirar. */
 export interface VisaoGeralFeriasDTO {
+  /** Já começou (inclusive hoje) e ainda não terminou. */
+  emFerias: SolicitacaoFeriasDTO[];
   vaoEntrar: SolicitacaoFeriasDTO[];
   precisamTirar: ColaboradorPendenteFeriasDTO[];
 }
@@ -1531,7 +1853,9 @@ const LIMIAR_LEMBRETE_DIAS = 60;
 
 /**
  * Visão geral para DP/RH. `mes` (YYYY-MM) filtra "vão entrar" por mês de
- * início; sem `mes`, lista as férias aprovadas a partir de hoje.
+ * início; sem `mes`, lista as férias aprovadas que ainda não começaram.
+ * Quem já começou (mesmo que o início caia no `mes` filtrado) vai pro card
+ * `emFerias`, não mais `vaoEntrar` — ver listVisaoGeral.
  */
 export async function listVisaoGeral(
   mes?: string,
@@ -1543,12 +1867,32 @@ export async function listVisaoGeral(
     WHERE f.tipo = 'FERIAS' AND f.status = 'APROVADO'
       ${
         mes
-          ? sql`AND to_char(f.data_inicio, 'YYYY-MM') = ${mes}`
-          : sql`AND f.data_inicio >= CURRENT_DATE`
+          ? sql`AND to_char(f.data_inicio, 'YYYY-MM') = ${mes} AND f.data_inicio > CURRENT_DATE`
+          : sql`AND f.data_inicio > CURRENT_DATE`
       }
     ORDER BY f.data_inicio ASC
   `;
   const vaoEntrar = linhas.map(paraDTO);
+  await anexarSituacaoAps(
+    vaoEntrar,
+    new Map(linhas.map((l) => [l.userId, l.cpf])),
+    idsOrigemLegado(linhas),
+  );
+
+  // Em férias agora: já começou (inclusive hoje) e ainda não terminou.
+  // Ordenado por quem volta primeiro.
+  const linhasEmFerias = await sql<LinhaSolicitacao[]>`
+    ${SELECT_SOLICITACAO(sql)}
+    WHERE f.tipo = 'FERIAS' AND f.status = 'APROVADO'
+      AND f.data_inicio <= CURRENT_DATE AND f.data_fim >= CURRENT_DATE
+    ORDER BY f.data_fim ASC
+  `;
+  const emFerias = linhasEmFerias.map(paraDTO);
+  await anexarSituacaoAps(
+    emFerias,
+    new Map(linhasEmFerias.map((l) => [l.userId, l.cpf])),
+    idsOrigemLegado(linhasEmFerias),
+  );
 
   // "Precisam tirar": ativos com data de admissão cujo ciclo aquisitivo fecha
   // em ≤ LIMIAR_LEMBRETE_DIAS e que não têm FERIAS em andamento/aprovada no
@@ -1597,7 +1941,7 @@ export async function listVisaoGeral(
   }
   precisamTirar.sort((a, b) => a.diasParaFimDoCiclo - b.diasParaFimDoCiclo);
 
-  return { vaoEntrar, precisamTirar };
+  return { emFerias, vaoEntrar, precisamTirar };
 }
 
 /**

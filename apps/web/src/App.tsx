@@ -15,7 +15,6 @@ import {
 import { LANDING_ROUTE } from "@/lib/auth"
 import { lazyRota } from "@/lib/lazy-rota"
 import { ErroPaginaBoundary } from "@/components/erro-pagina-boundary"
-import { PaginaSkeleton } from "@/components/pagina-skeleton"
 // Direto do arquivo, não do barrel: o index de cursos/components traria todas
 // as telas e modais de Cursos pro JS inicial.
 import { DetalheQualificacaoDialog } from "@/features/cursos/components/DetalheQualificacaoDialog"
@@ -81,10 +80,20 @@ export function App() {
 
   return (
     <>
-      {/* Um Suspense só, em volta das rotas: na 1ª carga mostra o skeleton; nas
-          navegações o React Router mantém a tela atual até a próxima chegar. */}
+      {/*
+        Um Suspense só, em volta das rotas, sem fallback visual (nada em vez
+        de um skeleton genérico): o AppLayout de cada página (sidebar, nav,
+        header) já renderiza instantâneo — authUser vem sincronamente do JWT
+        decodificado em AuthContext — e o conteúdo tem seu próprio skeleton
+        específico assim que monta (ex.: FeriasResumoCardsSkeleton,
+        VisaoGeralCicloSkeleton). Um skeleton genérico aqui só imitava mal a
+        sidebar de verdade por cima da tela em branco de 1 frame do download
+        do chunk — pior que não mostrar nada.
+        Nas navegações internas o React Router mantém a tela atual até a
+        próxima chegar (não recai no fallback).
+      */}
       <ErroPaginaBoundary>
-        <Suspense fallback={<PaginaSkeleton />}>
+        <Suspense fallback={null}>
           <Routes>
             <Route
               path="/login"
@@ -149,11 +158,11 @@ export function App() {
               <Route element={<RequireModulo moduloCodigo="vr" />}>
                 <Route path="/vr" element={<VrPage />} />
               </Route>
-          
+
               <Route element={<RequireModulo moduloCodigo="presenca_culto" />}>
                 <Route path="/presenca-culto" element={<PresencaCultoPage />} />
               </Route>
-          
+
             </Route>
 
             <Route path="/" element={<Navigate to={LANDING_ROUTE} replace />} />

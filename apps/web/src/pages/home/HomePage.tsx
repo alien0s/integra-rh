@@ -63,12 +63,14 @@ export function HomePage() {
 
           <ComunicadosCarousel comunicados={data.comunicados} />
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-            <AppsLinksCard />
+          {/* Férias e Aniversariantes lado a lado */}
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
             <FeriasStatusCard {...data.ferias} />
             <AniversariantesCard aniversariantes={data.aniversariantes} />
           </div>
-          
+
+          {/* Central de Aplicativo / Links em largura total, embaixo */}
+          <AppsLinksCard />
         </div>
       )}
     </AppLayout>

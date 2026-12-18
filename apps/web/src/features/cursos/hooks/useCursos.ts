@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { cursosService } from '../services'
+import { cursosService, peekFuncionarios, peekMinhas, peekResumo } from '../services'
 import type {
   CursoQualificacao,
   EditarFormacaoInput,
@@ -19,15 +19,25 @@ import type {
  * colaborador logado, e expõe as ações de cadastro/exclusão.
  */
 export function useCursos() {
-  const [resumo, setResumo] = useState<QualificacoesResumo | null>(null)
-  const [funcionarios, setFuncionarios] = useState<FuncionarioQualificacoes[]>([])
-  const [formacoes, setFormacoes] = useState<FormacaoAcademica[]>([])
-  const [cursos, setCursos] = useState<CursoQualificacao[]>([])
-  const [idiomas, setIdiomas] = useState<Idioma[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  // Já em cache? Começa com o dado na mão — sem isso, toda entrada na tela
+  // piscava o skeleton à toa mesmo quando a resposta vinha da memória. A
+  // Visão geral não entra nessa conta: pra quem não modera ela sempre erra
+  // (403, esperado) e nunca fica em cache, então exigi-la travaria o flash
+  // pra sempre nesse caso — só "minhas" (universal) decide o isLoading.
+  const minhasEmCache = peekMinhas()
+  const resumoEmCache = peekResumo()
+  const funcionariosEmCache = peekFuncionarios()
+  const [resumo, setResumo] = useState<QualificacoesResumo | null>(resumoEmCache ?? null)
+  const [funcionarios, setFuncionarios] = useState<FuncionarioQualificacoes[]>(
+    funcionariosEmCache ?? [],
+  )
+  const [formacoes, setFormacoes] = useState<FormacaoAcademica[]>(minhasEmCache?.formacoes ?? [])
+  const [cursos, setCursos] = useState<CursoQualificacao[]>(minhasEmCache?.cursos ?? [])
+  const [idiomas, setIdiomas] = useState<Idioma[]>(minhasEmCache?.idiomas ?? [])
+  const [isLoading, setIsLoading] = useState(!minhasEmCache)
 
   const carregar = useCallback(async () => {
-    setIsLoading(true)
+    setIsLoading(!peekMinhas())
 
     // Minhas qualificações (aba Pessoal) — todo mundo pode ver as próprias,
     // independente de papel.
